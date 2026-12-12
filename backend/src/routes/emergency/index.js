@@ -1,11 +1,13 @@
 import express from "express";
 import prisma from "../../../lib/prisma.js";
 import { authMiddleware } from "../../middleware/auth.js";
+import { checkFeature } from "../../middleware/checkFeature.js";
 import { sendPushNotification } from "../../../lib/notifications.js";
 
 const router = express.Router();
 
 router.use(authMiddleware);
+router.use(checkFeature("SOS_ALERT"));
 
 /**
  * POST /emergency/sos

@@ -221,7 +221,7 @@ router.post("/", checkFeature("VISITOR_MANAGEMENT"), async (req, res) => {
   }
 });
 
-router.get("/stats", async (req, res) => {
+router.get("/stats", checkFeature("VISITOR_MANAGEMENT"), async (req, res) => {
   try {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -323,7 +323,8 @@ router.get("/stats", async (req, res) => {
 });
 
 router.get("/scan", checkFeature("VISITOR_MANAGEMENT"), async (req, res) => {
-  const { id, communityId } = req.query;
+  const { id } = req.query;
+  const communityId = req.user.communityId;
 
   if (!id || !communityId) {
     return res.status(400).json({ error: "Missing visitor ID or communityId" });
@@ -685,7 +686,7 @@ router.get(
   "/packages",
   checkFeature("DELIVERY_MANAGEMENT"),
   async (req, res) => {
-    const { communityId } = req.query;
+    const communityId = req.user.communityId;
 
     if (!communityId)
       return res.status(400).json({ error: "communityId required" });
@@ -695,6 +696,8 @@ router.get(
         where: {
           communityId: communityId,
         },
+        orderBy: { createdAt: "desc" },
+        take: 100,
         select: {
           id: true,
           name: true,
@@ -732,13 +735,21 @@ router.post(
   "/packages",
   checkFeature("DELIVERY_MANAGEMENT"),
   async (req, res) => {
-    const { userId, communityId, image, name } = req.body;
+    const { userId, image, name } = req.body;
+    const communityId = req.user.communityId;
 
     if (!userId || !communityId)
       return res.status(400).json({ error: "communityId and userId required" });
     if (!name || !image)
       return res.status(400).json({ error: "name and image required" });
     try {
+      const targetResident = await prisma.user.findFirst({
+        where: { id: userId, communityId },
+        select: { id: true, pushToken: true },
+      });
+      if (!targetResident) {
+        return res.status(404).json({ error: "Resident not found in community" });
+      }
       const result = await prisma.packages.create({
         data: {
           userId: userId,
@@ -749,10 +760,7 @@ router.post(
       });
 
       // Push notification to the resident whose package arrived
-      const resident = await prisma.user.findUnique({
-        where: { id: userId },
-        select: { pushToken: true },
-      });
+      const resident = targetResident;
       if (resident?.pushToken) {
         await sendPushNotification(
           resident.pushToken,
@@ -848,7 +856,7 @@ router.patch("/packages/:id", checkFeature("DELIVERY_MANAGEMENT"), handlePackage
 router.put("/packages/:id", checkFeature("DELIVERY_MANAGEMENT"), handlePackageUpdate);
 
 router.get("/residents", async (req, res) => {
-  const { communityId } = req.query;
+  const communityId = req.user.communityId;
   if (!communityId)
     return res.status(400).json({ error: "communityId required" });
   try {
@@ -957,6 +965,14 @@ router.post(
           break;
         default:
           return res.status(400).json({ error: "Invalid status" });
+      }
+
+      const existingPass = await prisma.kidPass.findFirst({
+        where: { id: String(id), communityId: req.user.communityId },
+        select: { id: true },
+      });
+      if (!existingPass) {
+        return res.status(404).json({ error: "Kid pass not found" });
       }
 
       const kidPass = await prisma.kidPass.update({
@@ -1101,7 +1117,7 @@ router.get(
 // GET /gatekeeper/profile
 router.get("/profile", async (req, res) => {
   try {
-    const userId = req.query.userId || req.user.id;
+    const userId = req.user.id;
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
@@ -1134,7 +1150,7 @@ router.get("/profile", async (req, res) => {
 // GET /gatekeeper/directory — resident list for intercom calls
 router.get("/directory", checkFeature("E_INTERCOM"), async (req, res) => {
   try {
-    const { communityId } = req.query;
+    const communityId = req.user.communityId;
     if (!communityId) {
       return res.status(400).json({ error: "communityId is required" });
     }

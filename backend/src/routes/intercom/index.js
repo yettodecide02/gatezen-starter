@@ -1,11 +1,13 @@
 import express from "express";
 import prisma from "../../../lib/prisma.js";
 import { authMiddleware } from "../../middleware/auth.js";
+import { checkFeature } from "../../middleware/checkFeature.js";
 import { sendPushNotification } from "../../../lib/notifications.js";
 
 const router = express.Router();
 
 router.use(authMiddleware);
+router.use(checkFeature("E_INTERCOM"));
 
 // GET /intercom/gatekeeper?communityId={id}
 // Returns the on-duty gatekeeper for the given community.
@@ -28,6 +30,7 @@ router.get("/gatekeeper", async (req, res) => {
         role: "GATEKEEPER",
         status: "APPROVED",
       },
+      orderBy: { onDuty: "desc" },
       select: {
         id: true,
         name: true,
@@ -80,10 +83,17 @@ router.post("/notify", async (req, res) => {
       return res.json({ success: false, reason: "No push token registered" });
     }
 
+    const location = [
+      callerBlock ? `Block ${callerBlock}` : null,
+      callerUnit ? `Unit ${callerUnit}` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+
     await sendPushNotification(
       receiver.pushToken,
-      "Incoming Call",
-      verifiedCallerName,
+      "Incoming Intercom Call",
+      location ? `${verifiedCallerName} (${location})` : verifiedCallerName,
       {
         type: "INTERCOM_CALL",
         callId,
@@ -92,6 +102,7 @@ router.post("/notify", async (req, res) => {
         callerName: verifiedCallerName,
         callerUnit: callerUnit ?? "",
         callerBlock: callerBlock ?? "",
+        sentAt: String(Date.now()),
       },
     );
 
@@ -132,14 +143,17 @@ router.post("/notify-cancel", async (req, res) => {
       return res.json({ success: false, reason: "No push token registered" });
     }
 
+    const verifiedCallerName = req.user.name || callerName || "Someone";
+
     await sendPushNotification(
       receiver.pushToken,
       "Missed Call",
-      `${callerName ?? "Someone"} cancelled the call`,
+      `${verifiedCallerName} cancelled the call`,
       {
         type: "INTERCOM_CALL_CANCELLED",
         callId,
         callerId,
+        sentAt: String(Date.now()),
       },
     );
 

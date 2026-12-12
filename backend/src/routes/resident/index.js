@@ -53,11 +53,15 @@ router.get("/dashboard", async (req, res) => {
     const tickets = await prisma.ticket.findMany({
       where: { userId: userId, communityId: communityId },
       select: { id: true, title: true, description: true, status: true },
+      orderBy: { createdAt: "desc" },
+      take: 25,
     });
 
     const payments = await prisma.payment.findMany({
       where: { userId: userId, communityId: communityId },
       select: { id: true, amount: true, status: true },
+      orderBy: { createdAt: "desc" },
+      take: 25,
     });
 
     const bookings = await prisma.booking.findMany({
@@ -69,6 +73,8 @@ router.get("/dashboard", async (req, res) => {
         startsAt: true,
         endsAt: true,
       },
+      orderBy: { startsAt: "desc" },
+      take: 25,
     });
 
     res.status(200).json({
@@ -259,6 +265,14 @@ router.post(
       const { name, text } = req.body;
       const userId = req.user.id;
 
+      const ticket = await prisma.ticket.findFirst({
+        where: { id, communityId: req.user.communityId },
+        select: { id: true },
+      });
+      if (!ticket) {
+        return res.status(404).json({ error: "Ticket not found" });
+      }
+
       const comment = await prisma.comment.create({
         data: { text, userId, ticketId: id },
         include: {
@@ -368,13 +382,14 @@ router.post(
   checkFeature("VISITOR_MANAGEMENT"),
   async (req, res) => {
     try {
-      const { name, contact, visitorType, visitDate, vehicleNo, communityId } =
+      const { name, contact, visitorType, visitDate, vehicleNo } =
         req.body || {};
 
-      // Always use the authenticated user's ID
+      // Always use the authenticated user's ID and communityId
       const actualUserId = req.user.id;
+      const actualCommunityId = req.user.communityId;
 
-      if (!name || !communityId || !actualUserId) {
+      if (!name || !actualCommunityId || !actualUserId) {
         return res.status(400).json({
           error: "Missing required fields: name, communityId, and userId",
         });
@@ -402,7 +417,7 @@ router.post(
         vehicleNo,
         visitorType: actualVisitorType,
         visitDate: visitDate ? new Date(visitDate) : new Date(),
-        community: { connect: { id: String(communityId) } },
+        community: { connect: { id: String(actualCommunityId) } },
         ...(actualUserId
           ? { user: { connect: { id: String(actualUserId) } } }
           : {}),
@@ -684,6 +699,14 @@ router.get("/bookings", checkFeature("AMENITY_BOOKING"), async (req, res) => {
       where: {
         facilityId: { in: actualFacilityIds },
         startsAt: { gte: dayStart, lt: dayEnd },
+      },
+      select: {
+        id: true,
+        facilityId: true,
+        userId: true,
+        startsAt: true,
+        endsAt: true,
+        status: true,
       },
       orderBy: { startsAt: "asc" },
     });
@@ -988,7 +1011,7 @@ router.post("/bookings", checkFeature("AMENITY_BOOKING"), async (req, res) => {
 });
 
 // PATCH /bookings/:id/cancel
-router.patch("/bookings/:id/cancel", async (req, res) => {
+router.patch("/bookings/:id/cancel", checkFeature("AMENITY_BOOKING"), async (req, res) => {
   try {
     const { id } = req.params;
     const existing = await prisma.booking.findFirst({
@@ -1270,7 +1293,7 @@ router.get("/community-stats", async (req, res) => {
   }
 });
 
-router.get("/packages", async (req, res) => {
+router.get("/packages", checkFeature("DELIVERY_MANAGEMENT"), async (req, res) => {
   const communityId = req.user.communityId;
   const userId = req.user.id;
   const { from, to } = req.query;
@@ -1306,6 +1329,7 @@ router.get("/packages", async (req, res) => {
       orderBy: {
         createdAt: "desc",
       },
+      take: 50,
     });
 
     return res.status(200).json(packages);
@@ -1403,7 +1427,7 @@ router.get("/neighbors", checkFeature("DIRECTORY"), async (req, res) => {
 });
 
 // ─── GET community directory (all residents) ────────────────
-router.get("/directory", async (req, res) => {
+router.get("/directory", checkFeature("E_INTERCOM"), async (req, res) => {
   try {
     const { communityId } = req.user;
 
@@ -1479,7 +1503,9 @@ router.get(
   async (req, res) => {
     const { id } = req.params;
     try {
-      const pdf = await prisma.pdfs.findUnique({ where: { id } });
+      const pdf = await prisma.pdfs.findFirst({
+        where: { id, communityId: req.user.communityId },
+      });
 
       if (!pdf) {
         console.error("PDF not found:", id);
@@ -1557,6 +1583,7 @@ router.get("/kid-passes", checkFeature("KIDS_CHECKOUT"), async (req, res) => {
       orderBy: {
         createdAt: "desc",
       },
+      take: 50,
     });
 
     res.status(200).json(kidPasses);
@@ -1577,17 +1604,16 @@ router.post("/kid-passes", checkFeature("KIDS_CHECKOUT"), async (req, res) => {
       permissions,
       validFrom,
       validTo,
-      communityId,
-      userId,
     } = req.body;
 
-    const actualUserId = userId || req.user?.id;
+    const actualUserId = req.user.id;
+    const actualCommunityId = req.user.communityId;
 
     if (
       !childName ||
       !parentName ||
       !contact ||
-      !communityId ||
+      !actualCommunityId ||
       !actualUserId
     ) {
       return res.status(400).json({ error: "Missing required fields" });
@@ -1606,7 +1632,7 @@ router.post("/kid-passes", checkFeature("KIDS_CHECKOUT"), async (req, res) => {
         permissions: permissions || "Standard access",
         validFrom: new Date(validFrom),
         validTo: new Date(validTo),
-        communityId: String(communityId),
+        communityId: String(actualCommunityId),
         userId: String(actualUserId),
         status: "PENDING",
       },
@@ -2104,6 +2130,14 @@ router.post(
           .json({ error: "response must be GOING, NOT_GOING, or MAYBE" });
       }
 
+      const meeting = await prisma.meeting.findFirst({
+        where: { id, communityId: req.user.communityId },
+        select: { id: true },
+      });
+      if (!meeting) {
+        return res.status(404).json({ error: "Meeting not found" });
+      }
+
       const rsvp = await prisma.meetingRsvp.upsert({
         where: { meetingId_userId: { meetingId: id, userId: resolvedUserId } },
         update: { response },
@@ -2425,213 +2459,36 @@ router.get(
         select: { overstayLimits: true },
       });
 
-      const defaultLimitHours = community?.overstayLimits?.defaultHours ?? 4;
-      const cutoff = new Date(Date.now() - defaultLimitHours * 60 * 60 * 1000);
+      const limits = {
+        DELIVERY: 10,
+        GUEST: 240,
+        STAFF: 600,
+        CAB_AUTO: 15,
+        OTHER: 120,
+        ...(community?.overstayLimits || {}),
+      };
 
-      const visitors = await prisma.visitor.findMany({
+      const activeVisitors = await prisma.visitor.findMany({
         where: {
           communityId,
           userId: req.user.id,
-          checkInAt: { lte: cutoff },
+          checkInAt: { not: null },
           checkOutAt: null,
         },
         orderBy: { checkInAt: "asc" },
+      });
+
+      const now = Date.now();
+      const visitors = activeVisitors.filter((v) => {
+        const limitMinutes = limits[v.visitorType] ?? limits.OTHER ?? 120;
+        const elapsedMinutes = (now - new Date(v.checkInAt).getTime()) / 60000;
+        return elapsedMinutes >= limitMinutes;
       });
 
       res.json({ visitors });
     } catch (error) {
       console.error("Error fetching overstay:", error);
       res.status(500).json({ error: "Internal Server Error" });
-    }
-  },
-);
-
-// ── Notice board mutations (resident) ──────────────────────────
-router.post("/notice-board", checkFeature("NOTICE_BOARD"), async (req, res) => {
-  if (req.user.role !== "ADMIN") {
-    return res.status(403).json({ success: false, message: "Forbidden: Admin privileges required" });
-  }
-
-  try {
-    const { title, content, category, isPinned } = req.body;
-    if (!title || !content) {
-      return res.status(400).json({ error: "title and content are required" });
-    }
-
-    const notice = await prisma.notice.create({
-      data: {
-        title: title.trim(),
-        content: content.trim(),
-        category: category?.trim() || "General",
-        isPinned: isPinned || false,
-        communityId: req.user.communityId,
-      },
-    });
-
-    res.status(201).json({ success: true, data: notice });
-  } catch (error) {
-    console.error("Error creating notice:", error);
-    res
-      .status(500)
-      .json({ success: false, message: "Failed to create notice" });
-  }
-});
-
-router.delete(
-  "/notice-board/:id",
-  checkFeature("NOTICE_BOARD"),
-  async (req, res) => {
-    if (req.user.role !== "ADMIN") {
-      return res.status(403).json({ success: false, message: "Forbidden: Admin privileges required" });
-    }
-
-    try {
-      const { id } = req.params;
-      const existing = await prisma.notice.findFirst({
-        where: { id, communityId: req.user.communityId },
-      });
-      if (!existing)
-        return res
-          .status(404)
-          .json({ success: false, message: "Notice not found" });
-
-      await prisma.notice.delete({ where: { id } });
-      res.json({ success: true, message: "Notice deleted" });
-    } catch (error) {
-      console.error("Error deleting notice:", error);
-      res
-        .status(500)
-        .json({ success: false, message: "Failed to delete notice" });
-    }
-  },
-);
-
-// ── Survey mutations (resident — for admin-level residents) ────
-router.post("/surveys", checkFeature("SURVEYS"), async (req, res) => {
-  if (req.user.role !== "ADMIN") {
-    return res.status(403).json({ success: false, message: "Forbidden: Admin privileges required" });
-  }
-
-  try {
-    const { title, description, startDate, endDate, questions } = req.body;
-    if (!title || !endDate || !questions || !questions.length) {
-      return res.status(400).json({
-        success: false,
-        message: "title, endDate, and at least one question are required",
-      });
-    }
-
-    const survey = await prisma.survey.create({
-      data: {
-        title: title.trim(),
-        description: description?.trim() || null,
-        startDate: startDate ? new Date(startDate) : new Date(),
-        endDate: new Date(endDate),
-        communityId: req.user.communityId,
-        questions: {
-          create: questions.map((q) => ({
-            question: q.question.trim(),
-            type: q.type,
-            options: q.options || null,
-          })),
-        },
-      },
-      include: { questions: true },
-    });
-
-    res.status(201).json({ success: true, data: survey });
-  } catch (error) {
-    console.error("Error creating survey:", error);
-    res
-      .status(500)
-      .json({ success: false, message: "Failed to create survey" });
-  }
-});
-
-router.delete("/surveys/:id", checkFeature("SURVEYS"), async (req, res) => {
-  if (req.user.role !== "ADMIN") {
-    return res.status(403).json({ success: false, message: "Forbidden: Admin privileges required" });
-  }
-
-  try {
-    const { id } = req.params;
-    const existing = await prisma.survey.findFirst({
-      where: { id, communityId: req.user.communityId },
-    });
-    if (!existing)
-      return res
-        .status(404)
-        .json({ success: false, message: "Survey not found" });
-
-    await prisma.survey.delete({ where: { id } });
-    res.json({ success: true, message: "Survey deleted" });
-  } catch (error) {
-    console.error("Error deleting survey:", error);
-    res
-      .status(500)
-      .json({ success: false, message: "Failed to delete survey" });
-  }
-});
-
-// ── Poll mutations (resident) ──────────────────────────────────
-router.post("/polls", checkFeature("ELECTION_POLLS"), async (req, res) => {
-  if (req.user.role !== "ADMIN") {
-    return res.status(403).json({ success: false, message: "Forbidden: Admin privileges required" });
-  }
-  try {
-    const { title, description, startDate, endDate, candidates } = req.body;
-    if (!title || !endDate || !candidates || candidates.length < 2) {
-      return res.status(400).json({
-        success: false,
-        message: "title, endDate, and at least two candidates are required",
-      });
-    }
-
-    const poll = await prisma.poll.create({
-      data: {
-        title: title.trim(),
-        description: description?.trim() || null,
-        startDate: startDate ? new Date(startDate) : new Date(),
-        endDate: new Date(endDate),
-        communityId: req.user.communityId,
-        candidates: {
-          create: candidates.map((c) => ({
-            name: c.name.trim(),
-            description: c.description?.trim() || null,
-          })),
-        },
-      },
-      include: { candidates: true },
-    });
-
-    res.status(201).json({ success: true, data: poll });
-  } catch (error) {
-    console.error("Error creating poll:", error);
-    res.status(500).json({ success: false, message: "Failed to create poll" });
-  }
-});
-
-router.delete(
-  "/polls/:id",
-  checkFeature("ELECTION_POLLS"),
-  async (req, res) => {
-    try {
-      const { id } = req.params;
-      const existing = await prisma.poll.findFirst({
-        where: { id, communityId: req.user.communityId },
-      });
-      if (!existing)
-        return res
-          .status(404)
-          .json({ success: false, message: "Poll not found" });
-
-      await prisma.poll.delete({ where: { id } });
-      res.json({ success: true, message: "Poll deleted" });
-    } catch (error) {
-      console.error("Error deleting poll:", error);
-      res
-        .status(500)
-        .json({ success: false, message: "Failed to delete poll" });
     }
   },
 );

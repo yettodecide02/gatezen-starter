@@ -5,6 +5,7 @@ import nodemailer from "nodemailer";
 import prisma from "../../../lib/prisma.js";
 import { sendBulkPushNotifications } from "../../../lib/notifications.js";
 import { hashPassword, verifyPassword } from "../../../lib/passwords.js";
+import { authMiddleware } from "../../middleware/auth.js";
 
 const router = express.Router();
 
@@ -303,6 +304,100 @@ router.get("/existing-user", async (req, res) => {
   try {
     const existingUser = await prisma.user.findUnique({
       where: { email },
+      select: { id: true },
+    });
+
+    if (existingUser) {
+      return res.status(200).json({ exists: true });
+    }
+    return res.status(200).json({ exists: false });
+  } catch (e) {
+    return res.status(200).json({ exists: false });
+  }
+});
+
+router.get("/me", authMiddleware, async (req, res) => {
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        status: true,
+        communityId: true,
+        unitId: true,
+        phone: true,
+        unit: {
+          select: {
+            number: true,
+            block: { select: { name: true } },
+          },
+        },
+        community: {
+          select: {
+            id: true,
+            name: true,
+            plan: { select: { id: true, name: true, features: true } },
+          },
+        },
+      },
+    });
+    if (!user) return res.status(404).json({ error: "User not found" });
+
+    const { unit, community, ...safeUser } = user;
+    return res.status(200).json({
+      success: true,
+      data: {
+        ...safeUser,
+        communityName: community?.name,
+        unitNumber: unit?.number,
+        blockName: unit?.block?.name,
+        enabledFeatures: community?.plan?.features ?? [],
+        plan: community?.plan
+          ? { id: community.plan.id, name: community.plan.name }
+          : null,
+      },
+    });
+  } catch (e) {
+    console.error("Error fetching current user:", e);
+    return res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+router.post("/oauth-login", async (req, res) => {
+  const { accessToken } = req.body;
+  if (!accessToken || typeof accessToken !== "string") {
+    return res.status(400).json({ error: "Supabase access token is required" });
+  }
+
+  const supabaseUrl = process.env.SUPABASE_URL;
+  const supabaseKey =
+    process.env.SUPABASE_ANON_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!supabaseUrl || !supabaseKey) {
+    console.error("SUPABASE_URL or SUPABASE_ANON_KEY not configured");
+    return res.status(500).json({ error: "OAuth verification not configured" });
+  }
+
+  try {
+    const supaRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        apikey: supabaseKey,
+      },
+    });
+    if (!supaRes.ok) {
+      return res.status(401).json({ error: "Invalid or expired OAuth token" });
+    }
+    const supaUser = await supaRes.json();
+    const email = supaUser?.email;
+    if (!email) {
+      return res.status(401).json({ error: "OAuth user email not found" });
+    }
+
+    const user = await prisma.user.findUnique({
+      where: { email },
       select: {
         id: true,
         name: true,
@@ -313,22 +408,48 @@ router.get("/existing-user", async (req, res) => {
         unit: {
           select: {
             number: true,
-            block: {
-              select: {
-                name: true,
-              },
-            },
+            block: { select: { name: true } },
           },
         },
       },
     });
 
-    if (existingUser) {
-      return res.status(200).json({ exists: true });
+    if (!user) {
+      return res.status(200).json({ exists: false });
     }
-    return res.status(200).json({ exists: false });
+
+    const community = user.communityId
+      ? await prisma.community.findUnique({
+          where: { id: user.communityId },
+          select: {
+            id: true,
+            name: true,
+            plan: { select: { id: true, name: true, features: true } },
+          },
+        })
+      : null;
+
+    const jwttoken = jwt.sign(
+      { userId: user.id, id: user.id, role: user.role, communityId: user.communityId },
+      process.env.JWT_SECRET,
+      { expiresIn: "7d" }
+    );
+
+    const data = {
+      ...user,
+      communityName: community?.name,
+      unitNumber: user.unit?.number,
+      blockName: user.unit?.block?.name,
+      enabledFeatures: community?.plan?.features ?? [],
+      plan: community?.plan
+        ? { id: community.plan.id, name: community.plan.name }
+        : null,
+    };
+
+    return res.status(200).json({ exists: true, user: data, jwttoken });
   } catch (e) {
-    return res.status(200).json({ exists: false });
+    console.error("Error in OAuth login:", e);
+    return res.status(500).json({ error: "Internal server error" });
   }
 });
 
@@ -458,24 +579,6 @@ router.get("/communities", async (req, res) => {
         id: true,
         name: true,
         address: true,
-        blocks: {
-          select: {
-            id: true,
-            name: true,
-            units: {
-              select: {
-                id: true,
-                number: true,
-              },
-              orderBy: {
-                number: "asc",
-              },
-            },
-          },
-          orderBy: {
-            name: "asc",
-          },
-        },
       },
       orderBy: {
         name: "asc",

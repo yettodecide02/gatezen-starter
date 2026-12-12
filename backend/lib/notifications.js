@@ -38,22 +38,28 @@ export async function sendPushNotification(pushToken, title, body, data = {}) {
   if (!pushToken || !Expo.isExpoPushToken(pushToken)) return;
 
   const isCall = data?.type === "INTERCOM_CALL";
+  const isCallCancel = data?.type === "INTERCOM_CALL_CANCELLED";
 
   try {
-    const tickets = await expo.sendPushNotificationsAsync([
-      {
-        to: pushToken,
-        sound: "default",
-        title,
-        body,
-        data,
-        channelId: "default",
-        // Always high: production/preview APKs are not battery-exempt, so
-        // normal-priority FCM messages are deferred indefinitely by Android Doze.
-        priority: "high",
-        ttl: isCall ? 30 : 3600,
-      },
-    ]);
+    const message = {
+      to: pushToken,
+      sound: isCall ? "ring.mp3" : "default",
+      title,
+      body,
+      data,
+      channelId: isCall ? "intercom_calls" : "default",
+      // Always high: production/preview APKs are not battery-exempt, so
+      // normal-priority FCM messages are deferred indefinitely by Android Doze.
+      priority: "high",
+      ttl: isCall || isCallCancel ? 30 : 3600,
+    };
+
+    if (isCall) {
+      message.categoryId = "INTERCOM_CALL";
+      message.interruptionLevel = "time-sensitive";
+    }
+
+    const tickets = await expo.sendPushNotificationsAsync([message]);
 
     for (const ticket of tickets) {
       if (ticket.status === "error") {

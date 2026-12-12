@@ -81,14 +81,17 @@ router.get("/dashboard", async (req, res) => {
         payments: {
           include: { user: { select: { name: true } } },
           orderBy: { createdAt: "desc" },
+          take: 25,
         },
         tickets: {
           include: { user: { select: { name: true } } },
           orderBy: { createdAt: "desc" },
+          take: 25,
         },
         users: {
           where: { status: UserStatus.PENDING },
           select: { id: true, name: true, email: true, createdAt: true },
+          take: 25,
         },
       },
     });
@@ -110,6 +113,7 @@ router.get("/dashboard", async (req, res) => {
         facility: { select: { name: true } },
       },
       orderBy: { startsAt: "desc" },
+      take: 25,
     });
 
     res.status(200).json({
@@ -492,6 +496,7 @@ router.get("/bookings", checkFeature("AMENITY_BOOKING"), async (req, res) => {
         facility: { select: { name: true } },
       },
       orderBy: { startsAt: "desc" },
+      take: 25,
     });
     res.status(200).json({ bookings });
   } catch (e) {
@@ -542,6 +547,13 @@ router.post(
     }
 
     try {
+      const ticket = await prisma.ticket.findFirst({
+        where: { id, communityId: req.user.communityId },
+        select: { id: true },
+      });
+      if (!ticket) {
+        return res.status(404).json({ error: "Ticket not found" });
+      }
       const comment = await prisma.comment.create({
         data: { text: text.trim(), userId, ticketId: id },
         include: { user: { select: { name: true, role: true } } },
@@ -568,8 +580,8 @@ router.post(
     };
 
     try {
-      const currentTicket = await prisma.ticket.findUnique({
-        where: { id: ticketId },
+      const currentTicket = await prisma.ticket.findFirst({
+        where: { id: ticketId, communityId: req.user.communityId },
         select: { status: true },
       });
       if (!currentTicket)
@@ -804,8 +816,8 @@ router.put("/blocks/:id", async (req, res) => {
       return res.status(400).json({ error: "Name is required" });
     }
 
-    const block = await prisma.block.findUnique({
-      where: { id },
+    const block = await prisma.block.findFirst({
+      where: { id, communityId: req.user.communityId },
     });
 
     if (!block) {
@@ -860,8 +872,8 @@ router.delete("/blocks/:id", async (req, res) => {
   try {
     const { id } = req.params;
 
-    const block = await prisma.block.findUnique({
-      where: { id },
+    const block = await prisma.block.findFirst({
+      where: { id, communityId: req.user.communityId },
       include: {
         units: {
           include: {
@@ -1026,8 +1038,8 @@ router.put("/units/:id", async (req, res) => {
       return res.status(400).json({ error: "Number is required" });
     }
 
-    const unit = await prisma.unit.findUnique({
-      where: { id },
+    const unit = await prisma.unit.findFirst({
+      where: { id, communityId: req.user.communityId },
     });
 
     if (!unit) {
@@ -1105,8 +1117,8 @@ router.delete("/units/:id", async (req, res) => {
   try {
     const { id } = req.params;
 
-    const unit = await prisma.unit.findUnique({
-      where: { id },
+    const unit = await prisma.unit.findFirst({
+      where: { id, communityId: req.user.communityId },
       include: {
         residents: true,
       },
@@ -1782,6 +1794,7 @@ router.post("/community", async (req, res) => {
       community = await prisma.community.update({
         where: { id: community.id },
         data: {
+          name: name.trim(),
           description: description?.trim() || null,
           address: address?.trim() || null,
           ...(overstayLimits !== undefined && { overstayLimits }),
@@ -2113,7 +2126,6 @@ router.post("/community/facilities", async (req, res) => {
 
 router.get(
   "/community/facilities/enabled",
-  authMiddleware,
   async (req, res) => {
     try {
       // Get the user's community ID from the authenticated user
@@ -2208,7 +2220,6 @@ router.get(
 // Update specific facility configuration
 router.patch(
   "/community/facility/:facilityType",
-  authMiddleware,
   async (req, res) => {
     try {
       const { facilityType } = req.params;
@@ -2502,6 +2513,7 @@ router.get("/gatekeepers", async (req, res) => {
         name: true,
         email: true,
         status: true,
+        onDuty: true,
         createdAt: true,
       },
     });
@@ -2516,6 +2528,12 @@ router.post("/gatekeeper-signup", async (req, res) => {
   const { name, email, password } = req.body;
   const communityId = req.user.communityId;
 
+  if (!name?.trim() || !email?.trim() || !password || password.length < 6) {
+    return res.status(400).json({
+      error: "Name, email, and a password of at least 6 characters are required",
+    });
+  }
+
   try {
     const community = await prisma.community.findUnique({
       where: { id: communityId },
@@ -2526,18 +2544,19 @@ router.post("/gatekeeper-signup", async (req, res) => {
       });
     }
     const existingGatekeeper = await prisma.user.findUnique({
-      where: { email },
+      where: { email: email.trim().toLowerCase() },
     });
     if (existingGatekeeper) {
       return res
         .status(400)
         .json({ error: "Gatekeeper with this email exists" });
     }
+    const hashedPassword = await hashPassword(password);
     const gatekeeper = await prisma.user.create({
       data: {
-        name,
-        email,
-        password,
+        name: name.trim(),
+        email: email.trim().toLowerCase(),
+        password: hashedPassword,
         role: "GATEKEEPER",
         status: "APPROVED",
         communityId: community.id,
@@ -2552,8 +2571,14 @@ router.post("/gatekeeper-signup", async (req, res) => {
       },
     });
     const jwttoken = jwt.sign(
-      { userId: gatekeeper.id },
+      {
+        userId: gatekeeper.id,
+        id: gatekeeper.id,
+        role: gatekeeper.role,
+        communityId: gatekeeper.communityId,
+      },
       process.env.JWT_SECRET,
+      { expiresIn: "7d" },
     );
     return res.status(201).json({ user: gatekeeper, jwttoken });
   } catch (e) {
@@ -2694,7 +2719,9 @@ router.get(
   async (req, res) => {
     const { id } = req.params;
     try {
-      const pdf = await prisma.pdfs.findUnique({ where: { id } });
+      const pdf = await prisma.pdfs.findFirst({
+        where: { id, communityId: req.user.communityId },
+      });
 
       if (!pdf) return res.status(404).send("PDF not found");
 
@@ -2723,8 +2750,8 @@ router.delete(
         return res.status(400).json({ error: "PDF ID required" });
       }
 
-      const existingPdf = await prisma.pdfs.findUnique({
-        where: { id },
+      const existingPdf = await prisma.pdfs.findFirst({
+        where: { id, communityId: req.user.communityId },
       });
 
       if (!existingPdf) {
@@ -3115,348 +3142,6 @@ router.delete(
   },
 );
 
-router.get("/notice-board/", checkFeature("NOTICE_BOARD"), async (req, res) => {
-  try {
-    const { communityId } = req.user;
-
-    const notices = await prisma.notice.findMany({
-      where: { communityId },
-      orderBy: [{ isPinned: "desc" }, { createdAt: "desc" }],
-    });
-
-    res.json({ success: true, data: notices });
-  } catch (error) {
-    console.error("Error fetching notices:", error);
-    res
-      .status(500)
-      .json({ success: false, message: "Failed to fetch notices" });
-  }
-});
-
-router.get("/surveys/", checkFeature("SURVEYS"), async (req, res) => {
-  try {
-    const { communityId, id: userId } = req.user;
-
-    const surveys = await prisma.survey.findMany({
-      where: { communityId },
-      include: {
-        questions: true,
-        _count: { select: { responses: true } },
-      },
-      orderBy: { createdAt: "desc" },
-    });
-
-    // For each survey, check if the current user has already responded
-    const userResponses = await prisma.surveyResponse.findMany({
-      where: {
-        userId,
-        surveyId: { in: surveys.map((s) => s.id) },
-      },
-      select: { surveyId: true },
-    });
-
-    const respondedSet = new Set(userResponses.map((r) => r.surveyId));
-
-    const data = surveys.map((survey) => ({
-      id: survey.id,
-      title: survey.title,
-      description: survey.description,
-      startDate: survey.startDate,
-      endDate: survey.endDate,
-      createdAt: survey.createdAt,
-      questionCount: survey.questions.length,
-      responseCount: survey._count.responses,
-      hasResponded: respondedSet.has(survey.id),
-      questions: survey.questions.map((q) => ({
-        id: q.id,
-        question: q.question,
-        type: q.type,
-        options: q.options,
-      })),
-    }));
-
-    res.json({ success: true, data });
-  } catch (error) {
-    console.error("Error fetching surveys:", error);
-    res
-      .status(500)
-      .json({ success: false, message: "Failed to fetch surveys" });
-  }
-});
-
-router.post(
-  "/surveys/:id/respond",
-  checkFeature("SURVEYS"),
-  async (req, res) => {
-    try {
-      const { id } = req.params;
-      const { answers } = req.body;
-      const userId = req.user.id;
-
-      if (!answers) {
-        return res
-          .status(400)
-          .json({ success: false, message: "Answers are required" });
-      }
-
-      // Verify survey exists and belongs to user's community
-      const survey = await prisma.survey.findFirst({
-        where: { id, communityId: req.user.communityId },
-      });
-
-      if (!survey) {
-        return res
-          .status(404)
-          .json({ success: false, message: "Survey not found" });
-      }
-
-      // Check if survey is still open
-      if (new Date() > new Date(survey.endDate)) {
-        return res
-          .status(400)
-          .json({ success: false, message: "Survey has ended" });
-      }
-
-      // Check if user already responded
-      const existingResponse = await prisma.surveyResponse.findUnique({
-        where: { surveyId_userId: { surveyId: id, userId } },
-      });
-
-      if (existingResponse) {
-        return res.status(400).json({
-          success: false,
-          message: "You have already responded to this survey",
-        });
-      }
-
-      const response = await prisma.surveyResponse.create({
-        data: {
-          surveyId: id,
-          userId,
-          answers,
-        },
-      });
-
-      res.status(201).json({ success: true, data: response });
-    } catch (error) {
-      console.error("Error submitting survey response:", error);
-      res
-        .status(500)
-        .json({ success: false, message: "Failed to submit response" });
-    }
-  },
-);
-
-router.get("/polls/", checkFeature("ELECTION_POLLS"), async (req, res) => {
-  try {
-    const { communityId, id: userId } = req.user;
-
-    const polls = await prisma.poll.findMany({
-      where: { communityId },
-      include: {
-        candidates: {
-          include: {
-            _count: { select: { votes: true } },
-          },
-        },
-        _count: { select: { votes: true } },
-      },
-      orderBy: { createdAt: "desc" },
-    });
-
-    // Check which polls the user has voted in
-    const userVotes = await prisma.pollVote.findMany({
-      where: {
-        userId,
-        pollId: { in: polls.map((p) => p.id) },
-      },
-      select: { pollId: true, candidateId: true },
-    });
-
-    const voteMap = new Map(userVotes.map((v) => [v.pollId, v.candidateId]));
-
-    const data = polls.map((poll) => ({
-      id: poll.id,
-      title: poll.title,
-      description: poll.description,
-      startDate: poll.startDate,
-      endDate: poll.endDate,
-      createdAt: poll.createdAt,
-      totalVotes: poll._count.votes,
-      hasVoted: voteMap.has(poll.id),
-      userVotedFor: voteMap.get(poll.id) || null,
-      candidates: poll.candidates.map((c) => ({
-        id: c.id,
-        name: c.name,
-        description: c.description,
-        votes: c._count.votes,
-      })),
-    }));
-
-    res.json({ success: true, data });
-  } catch (error) {
-    console.error("Error fetching polls:", error);
-    res.status(500).json({ success: false, message: "Failed to fetch polls" });
-  }
-});
-
-// ─── GET single poll ────────────────────────────────────────
-router.get("/polls/:id", checkFeature("ELECTION_POLLS"), async (req, res) => {
-  try {
-    const { communityId, id: userId, role } = req.user;
-    const { id } = req.params;
-
-    const isAdmin = role === "ADMIN";
-
-    const poll = await prisma.poll.findFirst({
-      where: { id, communityId },
-      include: {
-        candidates: {
-          include: {
-            _count: { select: { votes: true } },
-            // Include voter details for admin
-            ...(isAdmin && {
-              votes: {
-                include: {
-                  user: {
-                    select: {
-                      id: true,
-                      name: true,
-                      email: true,
-                      unit: {
-                        select: {
-                          number: true,
-                          block: { select: { name: true } },
-                        },
-                      },
-                    },
-                  },
-                },
-              },
-            }),
-          },
-        },
-        _count: { select: { votes: true } },
-      },
-    });
-
-    if (!poll) {
-      return res
-        .status(404)
-        .json({ success: false, message: "Poll not found" });
-    }
-
-    const userVote = await prisma.pollVote.findUnique({
-      where: { pollId_userId: { pollId: id, userId } },
-    });
-
-    res.json({
-      success: true,
-      data: {
-        ...poll,
-        totalVotes: poll._count.votes,
-        hasVoted: !!userVote,
-        userVotedFor: userVote?.candidateId || null,
-        candidates: poll.candidates.map((c) => ({
-          id: c.id,
-          name: c.name,
-          description: c.description,
-          votes: c._count.votes,
-          ...(isAdmin && {
-            voters: (c.votes || []).map((v) => ({
-              id: v.user.id,
-              name: v.user.name,
-              email: v.user.email,
-              unit: v.user.unit?.number || null,
-              block: v.user.unit?.block?.name || null,
-            })),
-          }),
-        })),
-      },
-    });
-  } catch (error) {
-    console.error("Error fetching poll:", error);
-    res.status(500).json({ success: false, message: "Failed to fetch poll" });
-  }
-});
-
-router.post(
-  "/polls/:id/vote",
-  checkFeature("ELECTION_POLLS"),
-  async (req, res) => {
-    try {
-      const { id } = req.params;
-      const { candidateId } = req.body;
-      const userId = req.user.id;
-
-      if (!candidateId) {
-        return res
-          .status(400)
-          .json({ success: false, message: "candidateId is required" });
-      }
-
-      // Verify poll exists and belongs to user's community
-      const poll = await prisma.poll.findFirst({
-        where: { id, communityId: req.user.communityId },
-      });
-
-      if (!poll) {
-        return res
-          .status(404)
-          .json({ success: false, message: "Poll not found" });
-      }
-
-      // Check if poll is still open
-      if (new Date() > new Date(poll.endDate)) {
-        return res
-          .status(400)
-          .json({ success: false, message: "Poll has ended" });
-      }
-
-      if (new Date() < new Date(poll.startDate)) {
-        return res
-          .status(400)
-          .json({ success: false, message: "Poll has not started yet" });
-      }
-
-      // Check if user already voted
-      const existingVote = await prisma.pollVote.findUnique({
-        where: { pollId_userId: { pollId: id, userId } },
-      });
-
-      if (existingVote) {
-        return res.status(400).json({
-          success: false,
-          message: "You have already voted in this poll",
-        });
-      }
-
-      // Verify candidate belongs to this poll
-      const candidate = await prisma.pollCandidate.findFirst({
-        where: { id: candidateId, pollId: id },
-      });
-
-      if (!candidate) {
-        return res
-          .status(400)
-          .json({ success: false, message: "Invalid candidate for this poll" });
-      }
-
-      const vote = await prisma.pollVote.create({
-        data: {
-          pollId: id,
-          candidateId,
-          userId,
-        },
-      });
-
-      res.status(201).json({ success: true, data: vote });
-    } catch (error) {
-      console.error("Error casting vote:", error);
-      res.status(500).json({ success: false, message: "Failed to cast vote" });
-    }
-  },
-);
 
 // ─── Vehicle Management (Admin) ──────────────────────────────
 
@@ -3522,6 +3207,12 @@ router.patch(
     }
 
     try {
+      const existing = await prisma.vehicle.findFirst({
+        where: { id, communityId: req.user.communityId },
+      });
+      if (!existing) {
+        return res.status(404).json({ error: "Vehicle not found" });
+      }
       const data = { status };
       if (status === "REJECTED" && rejectionReason) {
         data.rejectionReason = rejectionReason;
@@ -3609,6 +3300,12 @@ router.patch(
     }
 
     try {
+      const existing = await prisma.parkingSpot.findFirst({
+        where: { id, communityId: req.user.communityId },
+      });
+      if (!existing) {
+        return res.status(404).json({ error: "Parking spot not found" });
+      }
       const spot = await prisma.parkingSpot.update({
         where: { id },
         data: { isAvailable: Boolean(isAvailable) },
@@ -3628,6 +3325,12 @@ router.delete(
   async (req, res) => {
     const { id } = req.params;
     try {
+      const existing = await prisma.parkingSpot.findFirst({
+        where: { id, communityId: req.user.communityId },
+      });
+      if (!existing) {
+        return res.status(404).json({ error: "Parking spot not found" });
+      }
       await prisma.parkingSpot.delete({ where: { id } });
       res.json({ success: true });
     } catch (error) {
@@ -3730,6 +3433,12 @@ router.patch("/residents/:id", async (req, res) => {
   const { id } = req.params;
   const { status, unitId } = req.body;
   try {
+    const existing = await prisma.user.findFirst({
+      where: { id, communityId: req.user.communityId },
+    });
+    if (!existing) {
+      return res.status(404).json({ error: "Resident not found" });
+    }
     const data = {};
     if (status) data.status = status;
     if (unitId !== undefined) data.unitId = unitId || null;
@@ -3769,8 +3478,8 @@ router.patch(
     };
 
     try {
-      const currentTicket = await prisma.ticket.findUnique({
-        where: { id: ticketId },
+      const currentTicket = await prisma.ticket.findFirst({
+        where: { id: ticketId, communityId: req.user.communityId },
         select: { status: true },
       });
       if (!currentTicket)
@@ -3850,7 +3559,7 @@ router.patch(
 );
 
 // ── Meetings CRUD ─────────────────────────────────────────────
-router.get("/meetings", async (req, res) => {
+router.get("/meetings", checkFeature("MEETING_ALIGNMENT"), async (req, res) => {
   try {
     const communityId = req.user.communityId;
 
@@ -3864,14 +3573,62 @@ router.get("/meetings", async (req, res) => {
       },
       orderBy: { scheduledAt: "desc" },
     });
-    res.status(200).json({ meetings });
+    const formatted = meetings.map((m) => {
+      const rsvpCounts = { GOING: 0, NOT_GOING: 0, MAYBE: 0 };
+      for (const r of m.rsvps || []) {
+        if (rsvpCounts[r.response] !== undefined) {
+          rsvpCounts[r.response]++;
+        }
+      }
+      return { ...m, rsvpCounts };
+    });
+    res.status(200).json({ meetings: formatted });
   } catch (e) {
     console.error("Error fetching meetings:", e);
     res.status(500).json({ error: "Internal server error" });
   }
 });
 
-router.post("/meetings", async (req, res) => {
+router.get(
+  "/meetings/:meetingId/rsvps",
+  checkFeature("MEETING_ALIGNMENT"),
+  async (req, res) => {
+    try {
+      const { meetingId } = req.params;
+      const meeting = await prisma.meeting.findFirst({
+        where: { id: meetingId, communityId: req.user.communityId },
+        select: {
+          id: true,
+          rsvps: {
+            include: {
+              user: {
+                select: {
+                  id: true,
+                  name: true,
+                  unit: {
+                    select: {
+                      number: true,
+                      block: { select: { name: true } },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      });
+      if (!meeting) {
+        return res.status(404).json({ error: "Meeting not found" });
+      }
+      res.status(200).json({ rsvps: meeting.rsvps });
+    } catch (e) {
+      console.error("Error fetching meeting RSVPs:", e);
+      res.status(500).json({ error: "Internal server error" });
+    }
+  },
+);
+
+router.post("/meetings", checkFeature("MEETING_ALIGNMENT"), async (req, res) => {
   try {
     const { title, description, location, scheduledAt, agenda } = req.body;
     const communityId = req.user.communityId;
@@ -3918,10 +3675,17 @@ router.post("/meetings", async (req, res) => {
   }
 });
 
-router.patch("/meetings/:meetingId", async (req, res) => {
+router.patch("/meetings/:meetingId", checkFeature("MEETING_ALIGNMENT"), async (req, res) => {
   try {
     const { meetingId } = req.params;
     const { title, description, location, scheduledAt, agenda } = req.body;
+
+    const existing = await prisma.meeting.findFirst({
+      where: { id: meetingId, communityId: req.user.communityId },
+    });
+    if (!existing) {
+      return res.status(404).json({ error: "Meeting not found" });
+    }
 
     const data = {};
     if (title) data.title = title.trim();
@@ -3942,9 +3706,15 @@ router.patch("/meetings/:meetingId", async (req, res) => {
   }
 });
 
-router.delete("/meetings/:meetingId", async (req, res) => {
+router.delete("/meetings/:meetingId", checkFeature("MEETING_ALIGNMENT"), async (req, res) => {
   try {
     const { meetingId } = req.params;
+    const existing = await prisma.meeting.findFirst({
+      where: { id: meetingId, communityId: req.user.communityId },
+    });
+    if (!existing) {
+      return res.status(404).json({ error: "Meeting not found" });
+    }
     await prisma.meeting.delete({ where: { id: meetingId } });
     res.status(200).json({ message: "Meeting deleted" });
   } catch (e) {
@@ -3966,14 +3736,19 @@ router.get(
         select: { overstayLimits: true },
       });
 
-      const limits = community?.overstayLimits || {};
-      const defaultLimitHours = limits.defaultHours ?? 4;
-      const cutoff = new Date(Date.now() - defaultLimitHours * 60 * 60 * 1000);
+      const limits = {
+        DELIVERY: 10,
+        GUEST: 240,
+        STAFF: 600,
+        CAB_AUTO: 15,
+        OTHER: 120,
+        ...(community?.overstayLimits || {}),
+      };
 
-      const visitors = await prisma.visitor.findMany({
+      const activeVisitors = await prisma.visitor.findMany({
         where: {
           communityId,
-          checkInAt: { lte: cutoff },
+          checkInAt: { not: null },
           checkOutAt: null,
         },
         include: {
@@ -3991,6 +3766,13 @@ router.get(
           },
         },
         orderBy: { checkInAt: "asc" },
+      });
+
+      const now = Date.now();
+      const visitors = activeVisitors.filter((v) => {
+        const limitMinutes = limits[v.visitorType] ?? limits.OTHER ?? 120;
+        const elapsedMinutes = (now - new Date(v.checkInAt).getTime()) / 60000;
+        return elapsedMinutes >= limitMinutes;
       });
 
       res.status(200).json({ visitors });
@@ -4051,8 +3833,8 @@ router.post(
   async (req, res) => {
     try {
       const { visitorId } = req.params;
-      const visitor = await prisma.visitor.findUnique({
-        where: { id: visitorId },
+      const visitor = await prisma.visitor.findFirst({
+        where: { id: visitorId, communityId: req.user.communityId },
       });
       if (!visitor) return res.status(404).json({ error: "Visitor not found" });
 

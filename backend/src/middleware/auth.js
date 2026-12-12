@@ -18,6 +18,17 @@ export const authMiddleware = async (req, res, next) => {
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        status: true,
+        communityId: true,
+        unitId: true,
+        phone: true,
+        onDuty: true,
+      },
     });
 
     if (!user) {
