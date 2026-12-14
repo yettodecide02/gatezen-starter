@@ -353,12 +353,16 @@ router.post("/approve-resident", async (req, res) => {
       select: { id: true, name: true, email: true, status: true },
     });
 
-    await transporter.sendMail({
-      from: process.env.EMAIL_ID,
-      to: updatedUser.email,
-      subject: "GateZen Account Approved",
-      text: `Hello ${updatedUser.name},\n\nYour account has been approved. You can now log in to your GateZen account.\n\nThank you,\nGateZen Team`,
-    });
+    try {
+      await transporter.sendMail({
+        from: process.env.EMAIL_ID,
+        to: updatedUser.email,
+        subject: "GateZen Account Approved",
+        text: `Hello ${updatedUser.name},\n\nYour account has been approved. You can now log in to your GateZen account.\n\nThank you,\nGateZen Team`,
+      });
+    } catch (mailErr) {
+      console.error("Failed to send approval email:", mailErr);
+    }
 
     res.status(200).json({ message: "Resident approved", user: updatedUser });
   } catch (e) {
@@ -387,12 +391,16 @@ router.post("/reject-resident", async (req, res) => {
       select: { id: true, name: true, email: true, status: true },
     });
 
-    await transporter.sendMail({
-      from: process.env.EMAIL_ID,
-      to: updatedUser.email,
-      subject: "GateZen Account Rejected",
-      text: `Hello ${updatedUser.name},\n\nWe regret to inform you that your account has been rejected. For more information, please contact support.\n\nThank you,\nGateZen Team`,
-    });
+    try {
+      await transporter.sendMail({
+        from: process.env.EMAIL_ID,
+        to: updatedUser.email,
+        subject: "GateZen Account Rejected",
+        text: `Hello ${updatedUser.name},\n\nWe regret to inform you that your account has been rejected. For more information, please contact support.\n\nThank you,\nGateZen Team`,
+      });
+    } catch (mailErr) {
+      console.error("Failed to send rejection email:", mailErr);
+    }
 
     res.status(200).json({ message: "Resident rejected", user: updatedUser });
   } catch (e) {
@@ -2332,45 +2340,46 @@ router.patch(
             data: facilitiesToCreate,
           });
         } else if (currentCount > targetCount) {
-          // Remove excess facilities
+          // Remove excess facilities only if they have no confirmed bookings
           const facilitiesToRemove = existingFacilities.slice(targetCount);
-          await prisma.facility.deleteMany({
+          const idsToRemove = facilitiesToRemove.map((f) => f.id);
+          const activeBookings = await prisma.booking.count({
             where: {
-              id: {
-                in: facilitiesToRemove.map((f) => f.id),
-              },
+              facilityId: { in: idsToRemove },
+              status: "CONFIRMED",
+              endsAt: { gte: new Date() },
             },
           });
-        }
-
-        // If no existing facilities and we need to create them
-        if (currentCount === 0 && targetCount > 0) {
-          const operatingHours = facilityData.operatingHours || "09:00-21:00";
-          const [openTime, closeTime] = operatingHours.split("-");
-
-          const facilitiesToCreate = [];
-          for (let i = 1; i <= targetCount; i++) {
-            facilitiesToCreate.push({
-              name: `${facilityTypeEnum
-                .replace(/_/g, " ")
-                .toLowerCase()
-                .replace(/\b\w/g, (l) => l.toUpperCase())} ${i}`,
-              facilityType: facilityTypeEnum,
-              open: openTime?.trim() || "09:00",
-              close: closeTime?.trim() || "21:00",
-              slotMins: 60,
-              capacity: facilityData.maxCapacity || 10,
-              communityId: community.id,
-              configurationId: facility.id,
+          if (activeBookings > 0) {
+            return res.status(409).json({
+              success: false,
+              message:
+                "Cannot reduce quantity: some facilities have upcoming confirmed bookings",
             });
           }
-
-          await prisma.facility.createMany({
-            data: facilitiesToCreate,
+          await prisma.facility.deleteMany({
+            where: { id: { in: idsToRemove } },
           });
         }
       } else {
-        // If facility is disabled, remove all actual facility records
+        // If facility is disabled, ensure no upcoming confirmed bookings exist
+        const activeBookings = await prisma.booking.count({
+          where: {
+            facility: {
+              facilityType: facilityTypeEnum,
+              configurationId: facility.id,
+            },
+            status: "CONFIRMED",
+            endsAt: { gte: new Date() },
+          },
+        });
+        if (activeBookings > 0) {
+          return res.status(409).json({
+            success: false,
+            message:
+              "Cannot disable facility: there are upcoming confirmed bookings",
+          });
+        }
         await prisma.facility.deleteMany({
           where: {
             facilityType: facilityTypeEnum,
@@ -2513,7 +2522,6 @@ router.get("/gatekeepers", async (req, res) => {
         name: true,
         email: true,
         status: true,
-        onDuty: true,
         createdAt: true,
       },
     });
@@ -2770,6 +2778,29 @@ router.delete(
   },
 );
 
+router.get(
+  "/notice-board",
+  checkFeature("NOTICE_BOARD"),
+  async (req, res) => {
+    try {
+      const communityId = req.user.communityId;
+      if (req.query.communityId && req.query.communityId !== communityId) {
+        return res.status(403).json({ success: false, message: "Forbidden" });
+      }
+      const notices = await prisma.notice.findMany({
+        where: { communityId },
+        orderBy: [{ isPinned: "desc" }, { createdAt: "desc" }],
+      });
+      return res.json({ success: true, data: notices });
+    } catch (error) {
+      console.error("Error fetching admin notice board:", error);
+      return res
+        .status(500)
+        .json({ success: false, message: "Failed to fetch notices" });
+    }
+  },
+);
+
 router.post(
   "/notice-board/",
   checkFeature("NOTICE_BOARD"),
@@ -2904,6 +2935,29 @@ router.delete(
     }
   },
 );
+
+router.get("/surveys", checkFeature("SURVEYS"), async (req, res) => {
+  try {
+    const communityId = req.user.communityId;
+    if (req.query.communityId && req.query.communityId !== communityId) {
+      return res.status(403).json({ success: false, message: "Forbidden" });
+    }
+    const surveys = await prisma.survey.findMany({
+      where: { communityId },
+      include: {
+        questions: true,
+        _count: { select: { responses: true } },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+    return res.json({ success: true, data: surveys });
+  } catch (error) {
+    console.error("Error fetching admin surveys:", error);
+    return res
+      .status(500)
+      .json({ success: false, message: "Failed to fetch surveys" });
+  }
+});
 
 router.get("/surveys/:id", checkFeature("SURVEYS"), async (req, res) => {
   try {
@@ -3043,6 +3097,65 @@ router.delete("/surveys/:id", checkFeature("SURVEYS"), async (req, res) => {
     res
       .status(500)
       .json({ success: false, message: "Failed to delete survey" });
+  }
+});
+
+router.get("/polls", checkFeature("ELECTION_POLLS"), async (req, res) => {
+  try {
+    const communityId = req.user.communityId;
+    if (req.query.communityId && req.query.communityId !== communityId) {
+      return res.status(403).json({ success: false, message: "Forbidden" });
+    }
+    const polls = await prisma.poll.findMany({
+      where: { communityId },
+      include: {
+        candidates: {
+          include: {
+            _count: { select: { votes: true } },
+          },
+        },
+        _count: { select: { votes: true } },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+    return res.json({ success: true, data: polls });
+  } catch (error) {
+    console.error("Error fetching admin polls:", error);
+    return res
+      .status(500)
+      .json({ success: false, message: "Failed to fetch polls" });
+  }
+});
+
+router.get("/polls/:id", checkFeature("ELECTION_POLLS"), async (req, res) => {
+  try {
+    const { communityId } = req.user;
+    const { id } = req.params;
+
+    const poll = await prisma.poll.findFirst({
+      where: { id, communityId },
+      include: {
+        candidates: {
+          include: {
+            _count: { select: { votes: true } },
+          },
+        },
+        _count: { select: { votes: true } },
+      },
+    });
+
+    if (!poll) {
+      return res
+        .status(404)
+        .json({ success: false, message: "Poll not found" });
+    }
+
+    return res.json({ success: true, data: poll });
+  } catch (error) {
+    console.error("Error fetching admin poll:", error);
+    return res
+      .status(500)
+      .json({ success: false, message: "Failed to fetch poll" });
   }
 });
 
@@ -3804,7 +3917,7 @@ router.get("/overstay-settings", async (req, res) => {
 router.patch("/overstay-settings", async (req, res) => {
   try {
     const communityId = req.user.communityId;
-    const settings = req.body;
+    const { communityId: _ignoredCommunityId, ...settings } = req.body || {};
 
     const community = await prisma.community.findUnique({
       where: { id: communityId },

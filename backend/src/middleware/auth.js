@@ -9,13 +9,19 @@ export const authMiddleware = async (req, res, next) => {
 
   const token = authHeader.split(" ")[1];
 
+  let decoded;
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const userId = decoded.id || decoded.userId;
-    if (!userId) {
-      return res.status(401).json({ error: "Unauthorized: Invalid token payload" });
-    }
+    decoded = jwt.verify(token, process.env.JWT_SECRET);
+  } catch (err) {
+    return res.status(401).json({ error: "Unauthorized: Invalid or expired token" });
+  }
 
+  const userId = decoded.id || decoded.userId;
+  if (!userId) {
+    return res.status(401).json({ error: "Unauthorized: Invalid token payload" });
+  }
+
+  try {
     const user = await prisma.user.findUnique({
       where: { id: userId },
       select: {
@@ -27,7 +33,6 @@ export const authMiddleware = async (req, res, next) => {
         communityId: true,
         unitId: true,
         phone: true,
-        onDuty: true,
       },
     });
 
@@ -35,10 +40,15 @@ export const authMiddleware = async (req, res, next) => {
       return res.status(401).json({ error: "Unauthorized: User not found" });
     }
 
+    if (user.status === "REJECTED") {
+      return res.status(403).json({ error: "Account has been rejected" });
+    }
+
     req.user = user;
     next();
   } catch (err) {
-    return res.status(401).json({ error: "Unauthorized: Invalid or expired token" });
+    console.error("Auth middleware database error:", err);
+    return res.status(500).json({ error: "Internal server error" });
   }
 };
 

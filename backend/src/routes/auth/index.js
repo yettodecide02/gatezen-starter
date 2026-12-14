@@ -17,21 +17,23 @@ const transporter = nodemailer.createTransport({
   },
 });
 
-const otps = {}; // { email: { code: string, expiresAt: number, attempts: number } }
+const otps = new Map(); // email -> { code: string, expiresAt: number, attempts: number }
 const OTP_EXPIRY_MS = 5 * 60 * 1000; // 5 minutes
-const resetTokens = {}; // { token: { email: string, expiresAt: number } }
+const resetTokens = new Map(); // token -> { email: string, expiresAt: number }
 const RESET_TOKEN_EXPIRY_MS = 15 * 60 * 1000; // 15 minutes
 
 router.post("/login", async (req, res) => {
-  const { email, password } = req.body;
+  const email = req.body.email?.trim().toLowerCase();
+  const { password } = req.body;
 
   if (!email || !password) {
     return res.status(400).json({ error: "Email and password are required" });
   }
 
   try {
+    const normalizedEmail = email.trim().toLowerCase();
     const user = await prisma.user.findUnique({
-      where: { email },
+      where: { email: normalizedEmail },
       select: {
         id: true,
         name: true,
@@ -170,9 +172,16 @@ router.post("/community-signup", async (req, res) => {
 });
 
 router.post("/signup", async (req, res) => {
-  const { name, email, password, communityId, blockId, unitId } = req.body;
+  const name = req.body.name?.trim();
+  const email = req.body.email?.trim().toLowerCase();
+  const { password, communityId, blockId, unitId } = req.body;
 
   try {
+    if (!name || !email || !password) {
+      return res.status(400).json({
+        error: "Name, email, and password are required.",
+      });
+    }
     if (!communityId) {
       return res.status(400).json({
         error: "Community selection is required.",
@@ -219,7 +228,9 @@ router.post("/signup", async (req, res) => {
         });
 
         if (!unit) {
-          throw new Error("Selected unit not found in this community/block.");
+          const err = new Error("Selected unit not found in this community/block.");
+          err.statusCode = 404;
+          throw err;
         }
 
         const activeUsers = await tx.user.count({
@@ -232,7 +243,9 @@ router.post("/signup", async (req, res) => {
         });
 
         if (activeUsers >= unit.maxResidents) {
-          throw new Error("The maximum limit of users for this unit is reached");
+          const err = new Error("The maximum limit of users for this unit is reached");
+          err.statusCode = 409;
+          throw err;
         }
       }
 
@@ -294,6 +307,12 @@ router.post("/signup", async (req, res) => {
 
     return res.status(201).json({ user: data, jwttoken });
   } catch (e) {
+    if (e?.statusCode) {
+      return res.status(e.statusCode).json({ error: e.message });
+    }
+    if (e?.code === "P2002") {
+      return res.status(409).json({ error: "An account with this email already exists." });
+    }
     console.error("Error signing up:", e);
     return res.status(500).json({ error: "Internal server error" });
   }
@@ -396,8 +415,9 @@ router.post("/oauth-login", async (req, res) => {
       return res.status(401).json({ error: "OAuth user email not found" });
     }
 
+    const normalizedEmail = email.trim().toLowerCase();
     const user = await prisma.user.findUnique({
-      where: { email },
+      where: { email: normalizedEmail },
       select: {
         id: true,
         name: true,
@@ -416,6 +436,12 @@ router.post("/oauth-login", async (req, res) => {
 
     if (!user) {
       return res.status(200).json({ exists: false });
+    }
+
+    if (user.status === "REJECTED") {
+      return res.status(403).json({
+        error: "Your account registration has been rejected by the admin.",
+      });
     }
 
     const community = user.communityId
@@ -454,13 +480,14 @@ router.post("/oauth-login", async (req, res) => {
 });
 
 router.post("/send-otp", async (req, res) => {
-  const { email, operation } = req.body;
+  const email = req.body.email?.trim().toLowerCase();
+  const { operation } = req.body;
   if (!email || !operation) {
     return res.status(400).json({ success: false, message: "Email and operation are required" });
   }
 
-  const userOtp = Math.floor(100000 + Math.random() * 900000).toString();
-  otps[email] = { code: userOtp, expiresAt: Date.now() + OTP_EXPIRY_MS, attempts: 0 };
+  const userOtp = crypto.randomInt(100000, 1000000).toString();
+  otps.set(email, { code: userOtp, expiresAt: Date.now() + OTP_EXPIRY_MS, attempts: 0 });
   if (operation != "Sign-up") {
     try {
       const existingUser = await prisma.user.findUnique({
@@ -497,15 +524,19 @@ router.post("/send-otp", async (req, res) => {
 });
 
 router.post("/check-otp", async (req, res) => {
-  const { email, otp } = req.body;
-  const record = otps[email];
+  const email = req.body.email?.trim().toLowerCase();
+  const { otp } = req.body;
+  if (!email || !otp) {
+    return res.status(400).json({ message: "Email and OTP are required." });
+  }
+  const record = otps.get(email);
   if (!record) {
     return res
       .status(400)
       .json({ message: "No OTP found. Please request a new code." });
   }
   if (Date.now() > record.expiresAt) {
-    delete otps[email];
+    otps.delete(email);
     return res
       .status(400)
       .json({ message: "OTP has expired. Please request a new code." });
@@ -513,19 +544,19 @@ router.post("/check-otp", async (req, res) => {
 
   record.attempts = (record.attempts || 0) + 1;
   if (record.attempts > 5) {
-    delete otps[email];
+    otps.delete(email);
     return res.status(429).json({
       message: "Too many failed attempts. Please request a new code.",
     });
   }
 
   if (record.code === otp) {
-    delete otps[email];
+    otps.delete(email);
     const resetToken = crypto.randomBytes(32).toString("hex");
-    resetTokens[resetToken] = {
+    resetTokens.set(resetToken, {
       email,
       expiresAt: Date.now() + RESET_TOKEN_EXPIRY_MS,
-    };
+    });
     return res.status(200).json({
       message: "OTP verified successfully.",
       success: true,
@@ -542,18 +573,18 @@ router.post("/password-reset", async (req, res) => {
       .status(400)
       .json({ message: "Password and reset token are required." });
   }
-  const record = resetTokens[resetToken];
+  const record = resetTokens.get(resetToken);
   if (!record) {
     return res.status(400).json({ message: "Invalid or expired reset token." });
   }
   if (Date.now() > record.expiresAt) {
-    delete resetTokens[resetToken];
+    resetTokens.delete(resetToken);
     return res
       .status(400)
       .json({ message: "Reset token has expired. Please start over." });
   }
   const { email } = record;
-  delete resetTokens[resetToken];
+  resetTokens.delete(resetToken);
   try {
     const hashedPassword = hashPassword(password);
     const result = await prisma.user.update({

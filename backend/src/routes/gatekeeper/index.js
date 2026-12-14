@@ -792,7 +792,16 @@ const handlePackageUpdate = async (req, res) => {
 
     if (!status && (userId || name || image !== undefined)) {
       const updateData = {};
-      if (userId) updateData.userId = userId;
+      if (userId) {
+        const targetUser = await prisma.user.findFirst({
+          where: { id: userId, communityId: req.user.communityId },
+          select: { id: true },
+        });
+        if (!targetUser) {
+          return res.status(404).json({ error: "Target user not found in your community" });
+        }
+        updateData.userId = userId;
+      }
       if (name) updateData.name = name;
       if (image) updateData.image = image;
 

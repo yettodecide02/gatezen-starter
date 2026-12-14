@@ -93,6 +93,9 @@ router.get("/dashboard", async (req, res) => {
 router.get("/my-unit-info", async (req, res) => {
   try {
     const { unitId, communityId } = req.user;
+    if (!unitId) {
+      return res.json({ unit: null, residents: [], ownershipGroup: null });
+    }
 
     const [unit, residents, ownershipGroup] = await Promise.all([
       prisma.unit.findFirst({
@@ -670,8 +673,8 @@ router.get("/bookings", checkFeature("AMENITY_BOOKING"), async (req, res) => {
     // Determine if this is a configuration ID or actual facility ID
     let actualFacilityIds = [];
 
-    const facilityConfig = await prisma.facilityConfiguration.findUnique({
-      where: { id: facilityId },
+    const facilityConfig = await prisma.facilityConfiguration.findFirst({
+      where: { id: facilityId, communityId: req.user.communityId },
       include: { facilities: { select: { id: true } } },
     });
 
@@ -680,8 +683,8 @@ router.get("/bookings", checkFeature("AMENITY_BOOKING"), async (req, res) => {
       actualFacilityIds = facilityConfig.facilities.map((f) => f.id);
     } else {
       // Check if it's already a facility ID
-      const facility = await prisma.facility.findUnique({
-        where: { id: facilityId },
+      const facility = await prisma.facility.findFirst({
+        where: { id: facilityId, communityId: req.user.communityId },
         select: { id: true },
       });
       if (facility) {
@@ -780,8 +783,8 @@ router.post("/bookings", checkFeature("AMENITY_BOOKING"), async (req, res) => {
     let facilityConfig = null;
 
     // Check if facilityId is a FacilityConfiguration ID
-    facilityConfig = await prisma.facilityConfiguration.findUnique({
-      where: { id: facilityId },
+    facilityConfig = await prisma.facilityConfiguration.findFirst({
+      where: { id: facilityId, communityId: req.user.communityId },
       include: { facilities: true },
     });
 
@@ -827,8 +830,8 @@ router.post("/bookings", checkFeature("AMENITY_BOOKING"), async (req, res) => {
       }
     } else {
       // Check if it's already a Facility ID
-      actualFacility = await prisma.facility.findUnique({
-        where: { id: facilityId },
+      actualFacility = await prisma.facility.findFirst({
+        where: { id: facilityId, communityId: req.user.communityId },
         include: { configuration: true },
       });
 

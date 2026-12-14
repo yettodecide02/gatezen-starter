@@ -30,7 +30,6 @@ router.get("/gatekeeper", async (req, res) => {
         role: "GATEKEEPER",
         status: "APPROVED",
       },
-      orderBy: { onDuty: "desc" },
       select: {
         id: true,
         name: true,

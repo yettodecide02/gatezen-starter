@@ -33,7 +33,7 @@ app.use(limiter);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const locationCountsFile = path.join(__dirname, "locations.json");
-const logFile = path.join(__dirname, "logs.txt");
+const logFile = path.join(__dirname, "..", "logs.txt");
 
 
 app.set("trust proxy", 1); 
@@ -106,14 +106,12 @@ app.use((req, res, next) => {
     // ✅ Cache hit
     if (cache.has(ip)) {
       const { city, country } = cache.get(ip);
-      const locationKey = `${city}, ${country}`;
+      const locationKey = country ? `${city}, ${country}` : city;
 
       updateLocationCount(locationKey);
       writeLog(locationKey);
       return;
     }
-
-    writeLog("resolving location...");
 
     (async () => {
       let city = "Unknown";
@@ -144,7 +142,7 @@ app.use((req, res, next) => {
         console.error("Geo lookup failed:", err.message);
       }
 
-      const locationKey = `${city}, ${country}`;
+      const locationKey = country ? `${city}, ${country}` : city;
       updateLocationCount(locationKey);
       writeLog(locationKey);
     })();
