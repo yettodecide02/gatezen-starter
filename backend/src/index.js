@@ -16,6 +16,7 @@ import notificationsRoutes from "./routes/notifications/index.js";
 import cronRoutes from "./routes/cron/index.js";
 import superAdminRoutes from "./routes/superadmin/index.js";
 import emergencyRoutes from "./routes/emergency/index.js";
+import cgateRoutes from "./routes/cgate/index.js";
 
 import { limiter } from "./middleware/auth.js";
 
@@ -32,7 +33,7 @@ app.use(express.urlencoded({ extended: true, limit: "15mb" }));
 app.use(limiter);
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const locationCountsFile = path.join(__dirname, "locations.json");
+const locationCountsFile = path.join(__dirname, "..", "locations.json");
 const logFile = path.join(__dirname, "..", "logs.txt");
 
 
@@ -166,6 +167,7 @@ app.use("/notifications", notificationsRoutes);
 app.use("/cron", cronRoutes);
 app.use("/superadmin", superAdminRoutes);
 app.use("/emergency", emergencyRoutes);
+app.use("/cgate", cgateRoutes);
 
 // 404 Fallback JSON handler
 app.use((req, res) => {

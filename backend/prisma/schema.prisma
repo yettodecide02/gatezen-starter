@@ -840,3 +840,39 @@ model EmergencyAlert {
   @@index([communityId])
   @@index([communityId, status])
 }
+
+// ─── CGate Website Leads ─────────────────────────────────────
+
+enum LeadRole {
+  SOCIETY_SECRETARY
+  COMMITTEE_MEMBER
+  BUILDER
+  SECURITY_AGENCY
+  OTHER
+}
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  QUALIFIED
+  LOST
+  WON
+}
+
+model Lead {
+  id          String     @id @default(uuid())
+  name        String
+  email       String?
+  phone       String
+  role        LeadRole   @default(OTHER)
+  societyName String?
+  city        String?
+  message     String?
+  source      String     @default("website")
+  status      LeadStatus @default(NEW)
+  createdAt   DateTime   @default(now())
+  updatedAt   DateTime   @updatedAt
+
+  @@index([status])
+  @@index([createdAt])
+}
