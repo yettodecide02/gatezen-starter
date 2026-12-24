@@ -133,6 +133,7 @@ model Community {
   meetings         Meeting[]
   homePlannerTasks HomePlannerTask[]
   emergencyAlerts  EmergencyAlert[]
+  callLogs         CallLog[]
 }
 
 model Block {
@@ -210,6 +211,8 @@ model User {
   meetingRsvps        MeetingRsvp[]
   homePlannerTasks    HomePlannerTask[]
   emergencyAlerts     EmergencyAlert[]
+  outgoingCalls       CallLog[]        @relation("CallerCallLogs")
+  incomingCalls       CallLog[]        @relation("ReceiverCallLogs")
 
   @@index([communityId])
   @@index([communityId, role])
@@ -875,4 +878,37 @@ model Lead {
 
   @@index([status])
   @@index([createdAt])
+}
+
+// ─── e-Intercom Call History ─────────────────────────────────
+
+enum CallLogStatus {
+  INITIATED
+  ACCEPTED
+  REJECTED
+  MISSED
+  ENDED
+  BUSY
+}
+
+model CallLog {
+  id          String        @id @default(uuid())
+  callId      String        @unique
+  callType    String
+  callerId    String
+  receiverId  String
+  communityId String
+  status      CallLogStatus @default(INITIATED)
+  startedAt   DateTime      @default(now())
+  answeredAt  DateTime?
+  endedAt     DateTime?
+  durationSec Int           @default(0)
+
+  caller    User      @relation("CallerCallLogs", fields: [callerId], references: [id], onDelete: Cascade)
+  receiver  User      @relation("ReceiverCallLogs", fields: [receiverId], references: [id], onDelete: Cascade)
+  community Community @relation(fields: [communityId], references: [id], onDelete: Cascade)
+
+  @@index([callerId, startedAt])
+  @@index([receiverId, startedAt])
+  @@index([communityId, startedAt])
 }

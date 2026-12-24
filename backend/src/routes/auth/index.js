@@ -18,6 +18,7 @@ const transporter = nodemailer.createTransport({
 });
 
 const otps = new Map(); // email -> { code: string, expiresAt: number, attempts: number }
+const deleteOtps = new Map(); // email -> { code: string, expiresAt: number, attempts: number }
 const OTP_EXPIRY_MS = 5 * 60 * 1000; // 5 minutes
 const resetTokens = new Map(); // token -> { email: string, expiresAt: number }
 const RESET_TOKEN_EXPIRY_MS = 15 * 60 * 1000; // 15 minutes
@@ -599,6 +600,145 @@ router.post("/password-reset", async (req, res) => {
     return res.status(200).json({ message: "Password reset successful." });
   } catch (e) {
     return res.status(500).json({ message: "Internal server error." });
+  }
+});
+
+// Send OTP for account deletion (unprotected)
+router.post("/delete-account/send-otp", async (req, res) => {
+  const email = req.body.email?.trim().toLowerCase();
+  if (!email) {
+    return res.status(400).json({ success: false, message: "Email is required." });
+  }
+
+  try {
+    const existingUser = await prisma.user.findUnique({
+      where: { email },
+      select: { id: true, email: true },
+    });
+
+    if (!existingUser) {
+      return res.status(404).json({
+        success: false,
+        exists: false,
+        message: "Account not present.",
+      });
+    }
+
+    const userOtp = crypto.randomInt(100000, 1000000).toString();
+    deleteOtps.set(email, {
+      code: userOtp,
+      expiresAt: Date.now() + OTP_EXPIRY_MS,
+      attempts: 0,
+    });
+
+    await transporter.sendMail({
+      from: process.env.EMAIL_ID,
+      to: existingUser.email,
+      subject: "Your GateZen account deletion verification code",
+      text: `Your OTP code to confirm account deletion is: ${userOtp}. This code expires in 5 minutes.`,
+    });
+
+    return res.status(200).json({
+      success: true,
+      exists: true,
+      message: "OTP sent successfully.",
+    });
+  } catch (error) {
+    console.error("Error sending account deletion OTP:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Error sending OTP.",
+    });
+  }
+});
+
+// Verify OTP and delete user account (unprotected)
+router.post("/delete-account", async (req, res) => {
+  const email = req.body.email?.trim().toLowerCase();
+  const otp = req.body.otp?.toString().trim();
+
+  if (!email || !otp) {
+    return res.status(400).json({
+      success: false,
+      message: "Email and OTP are required.",
+    });
+  }
+
+  const record = deleteOtps.get(email);
+  if (!record) {
+    return res.status(400).json({
+      success: false,
+      message: "No OTP found. Please request a new code.",
+    });
+  }
+
+  if (Date.now() > record.expiresAt) {
+    deleteOtps.delete(email);
+    return res.status(400).json({
+      success: false,
+      message: "OTP has expired. Please request a new code.",
+    });
+  }
+
+  record.attempts = (record.attempts || 0) + 1;
+  if (record.attempts > 5) {
+    deleteOtps.delete(email);
+    return res.status(429).json({
+      success: false,
+      message: "Too many failed attempts. Please request a new code.",
+    });
+  }
+
+  if (record.code !== otp) {
+    return res.status(400).json({
+      success: false,
+      message: "Invalid OTP.",
+    });
+  }
+
+  deleteOtps.delete(email);
+
+  try {
+    const existingUser = await prisma.user.findUnique({
+      where: { email },
+      select: { id: true, name: true, email: true },
+    });
+
+    if (!existingUser) {
+      return res.status(404).json({
+        success: false,
+        exists: false,
+        message: "Account not present.",
+      });
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.booking.deleteMany({ where: { userId: existingUser.id } });
+      await tx.user.delete({ where: { id: existingUser.id } });
+    });
+
+    try {
+      await transporter.sendMail({
+        from: process.env.EMAIL_ID,
+        to: existingUser.email,
+        subject: "Your GateZen account has been deleted",
+        text: `Hello ${existingUser.name || "User"},\n\nYour GateZen account associated with ${existingUser.email} has been permanently deleted.\n\nIf you did not request this, please contact support immediately.`,
+      });
+    } catch (mailErr) {
+      console.error("Error sending account deletion confirmation email:", mailErr);
+    }
+
+    return res.status(200).json({
+      success: true,
+      deleted: true,
+      message: "Account deleted successfully.",
+    });
+  } catch (error) {
+    console.error("Error deleting user account:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Internal server error.",
+    });
   }
 });
 

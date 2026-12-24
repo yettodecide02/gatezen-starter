@@ -16,6 +16,7 @@ import Help from "./pages/resident/Help.jsx";
 import AuthCallback from "./pages/auth/AuthCallback.jsx";
 import PendingApproval from "./pages/auth/PendingApproval.jsx";
 import ForgotPassword from "./pages/auth/ForgotPassword.jsx";
+import DeleteAccount from "./pages/auth/DeleteAccount.jsx";
 import ResidentDetailsForm from "./pages/auth/ResidentDetailsForm.jsx";
 import MyPackages from "./pages/resident/MyPackages.jsx";
 
@@ -64,6 +65,7 @@ export default function App() {
       <Route path="/resident-from" element={<ResidentDetailsForm />} />
       <Route path="/admin-signup" element={<AdminSignup />} />
       <Route path="/forgot-password" element={<ForgotPassword />} />
+      <Route path="/delete-account" element={<DeleteAccount />} />
       <Route path="/pending" element={<PendingApproval />} />
       <Route path="/auth/callback" element={<AuthCallback />} />
       <Route
