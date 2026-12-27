@@ -210,52 +210,50 @@ router.post("/history", async (req, res) => {
   }
 
   try {
-    const existing = await prisma.callLog.findUnique({ where: { callId } });
-
-    if (existing) {
+    const applyUpdate = async (record) => {
       if (
-        existing.callerId !== req.user.id &&
-        existing.receiverId !== req.user.id
+        record.callerId !== req.user.id &&
+        record.receiverId !== req.user.id
       ) {
-        return res.status(403).json({ error: "Forbidden" });
+        return { forbidden: true };
       }
 
       // Never revert a terminal status back to INITIATED or ACCEPTED
       if (
-        TERMINAL_CALL_STATUSES.has(existing.status) &&
+        TERMINAL_CALL_STATUSES.has(record.status) &&
         !TERMINAL_CALL_STATUSES.has(status)
       ) {
-        return res.json({ call: existing });
+        return { call: record };
       }
 
       // If already ENDED, don't overwrite with MISSED/REJECTED
-      if (existing.status === "ENDED" && status !== "ENDED") {
-        return res.json({ call: existing });
+      if (record.status === "ENDED" && status !== "ENDED") {
+        return { call: record };
       }
 
       const now = new Date();
       const updateData = { status };
 
-      if (status === "ACCEPTED" && !existing.answeredAt) {
+      if (status === "ACCEPTED" && !record.answeredAt) {
         updateData.answeredAt = now;
       }
 
       if (TERMINAL_CALL_STATUSES.has(status)) {
-        updateData.endedAt = existing.endedAt ?? now;
+        updateData.endedAt = record.endedAt ?? now;
       }
 
       if (status === "ENDED") {
         const parsedDur = Number.isFinite(Number(durationSec))
           ? Math.max(0, Math.round(Number(durationSec)))
           : 0;
-        const computedDur = existing.answeredAt
+        const computedDur = record.answeredAt
           ? Math.max(
               0,
-              Math.round((now.getTime() - existing.answeredAt.getTime()) / 1000),
+              Math.round((now.getTime() - record.answeredAt.getTime()) / 1000),
             )
           : 0;
         updateData.durationSec = Math.max(
-          existing.durationSec || 0,
+          record.durationSec || 0,
           parsedDur,
           computedDur,
         );
@@ -265,7 +263,17 @@ router.post("/history", async (req, res) => {
         where: { callId },
         data: updateData,
       });
-      return res.json({ call: updated });
+      return { call: updated };
+    };
+
+    const existing = await prisma.callLog.findUnique({ where: { callId } });
+
+    if (existing) {
+      const result = await applyUpdate(existing);
+      if (result.forbidden) {
+        return res.status(403).json({ error: "Forbidden" });
+      }
+      return res.json({ call: result.call });
     }
 
     if (!callerId || !receiverId) {
@@ -278,23 +286,39 @@ router.post("/history", async (req, res) => {
     }
 
     const now = new Date();
-    const created = await prisma.callLog.create({
-      data: {
-        callId,
-        callType: callType ?? "R2G",
-        callerId,
-        receiverId,
-        communityId: req.user.communityId,
-        status,
-        answeredAt: status === "ACCEPTED" || status === "ENDED" ? now : null,
-        endedAt: TERMINAL_CALL_STATUSES.has(status) ? now : null,
-        durationSec:
-          status === "ENDED" && Number.isFinite(Number(durationSec))
-            ? Math.max(0, Math.round(Number(durationSec)))
-            : 0,
-      },
-    });
-    res.json({ call: created });
+    try {
+      const created = await prisma.callLog.create({
+        data: {
+          callId,
+          callType: callType ?? "R2G",
+          callerId,
+          receiverId,
+          communityId: req.user.communityId,
+          status,
+          answeredAt: status === "ACCEPTED" || status === "ENDED" ? now : null,
+          endedAt: TERMINAL_CALL_STATUSES.has(status) ? now : null,
+          durationSec:
+            status === "ENDED" && Number.isFinite(Number(durationSec))
+              ? Math.max(0, Math.round(Number(durationSec)))
+              : 0,
+        },
+      });
+      res.json({ call: created });
+    } catch (createError) {
+      if (createError?.code !== "P2002") {
+        throw createError;
+      }
+      // Concurrent insert (e.g. from /notify or another /history call) — update the existing row
+      const raced = await prisma.callLog.findUnique({ where: { callId } });
+      if (!raced) {
+        throw createError;
+      }
+      const result = await applyUpdate(raced);
+      if (result.forbidden) {
+        return res.status(403).json({ error: "Forbidden" });
+      }
+      res.json({ call: result.call });
+    }
   } catch (error) {
     console.error("Error recording call history:", error);
     res.status(500).json({ error: "Internal Server Error" });
