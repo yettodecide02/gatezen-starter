@@ -92,7 +92,12 @@ router.post("/notify", async (req, res) => {
         },
         update: {},
       })
-      .catch((err) => console.warn("Failed to log initiated call:", err));
+      .catch((err) => {
+        // Ignore P2002 when /history already inserted this callId concurrently
+        if (err?.code !== "P2002") {
+          console.warn("Failed to log initiated call:", err);
+        }
+      });
 
     if (!receiver?.pushToken) {
       return res.json({ success: false, reason: "No push token registered" });
