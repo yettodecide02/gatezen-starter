@@ -146,7 +146,7 @@ model Block {
   units       Unit[]
 
   @@index([communityId])
-  @@index([communityId, name])
+  @@unique([communityId, name])
 }
 
 model Unit {
@@ -164,6 +164,7 @@ model Unit {
 
   @@index([blockId])
   @@index([communityId])
+  @@unique([blockId, number])
   @@index([communityId, number])
 }
 
@@ -408,7 +409,7 @@ model Booking {
   updatedAt   DateTime      @updatedAt
   community   Community     @relation(fields: [communityId], references: [id], onDelete: Cascade)
   facility    Facility      @relation(fields: [facilityId], references: [id], onDelete: Cascade)
-  user        User          @relation(fields: [userId], references: [id])
+  user        User          @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([facilityId, startsAt])
   @@index([communityId, startsAt])
@@ -450,6 +451,10 @@ model Packages {
   createdAt   DateTime        @default(now())
   user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   community   Community       @relation(fields: [communityId], references: [id], onDelete: Cascade)
+
+  @@index([communityId])
+  @@index([userId])
+  @@index([communityId, status])
 }
 
 model Pdfs {
@@ -458,6 +463,8 @@ model Pdfs {
   content     Bytes      
   communityId String
   community   Community  @relation(fields: [communityId], references: [id], onDelete: Cascade)
+
+  @@index([communityId])
 }
 
 
@@ -720,6 +727,7 @@ model ParkingSpot {
 
   @@index([communityId])
   @@index([communityId, isAvailable])
+  @@unique([communityId, spotNumber])
 }
 
 model ParkingBooking {

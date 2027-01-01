@@ -1,4 +1,5 @@
 import express from "express";
+import { Expo } from "expo-server-sdk";
 import prisma from "../../../lib/prisma.js";
 import { authMiddleware } from "../../middleware/auth.js";
 
@@ -7,18 +8,25 @@ const router = express.Router();
 router.use(authMiddleware);
 
 router.post("/token", async (req, res) => {
-  const { pushToken } = req.body;
+  const pushToken =
+    typeof req.body.pushToken === "string" ? req.body.pushToken.trim() : "";
 
-  if (!pushToken) {
-    return res.status(400).json({ error: "pushToken is required" });
+  if (!pushToken || !Expo.isExpoPushToken(pushToken)) {
+    return res.status(400).json({ error: "A valid Expo pushToken is required" });
   }
-  console.log(pushToken, req.user.name);
 
   try {
-    await prisma.user.update({
-      where: { id: req.user.id },
-      data: { pushToken },
-    });
+    await prisma.$transaction([
+      // Clear this device token from any other account to avoid cross-account notifications
+      prisma.user.updateMany({
+        where: { pushToken, NOT: { id: req.user.id } },
+        data: { pushToken: null },
+      }),
+      prisma.user.update({
+        where: { id: req.user.id },
+        data: { pushToken },
+      }),
+    ]);
 
     return res.status(200).json({ success: true });
   } catch (e) {

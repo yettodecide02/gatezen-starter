@@ -31,7 +31,8 @@ router.post("/auth/register", async (req, res) => {
     return res.status(403).json({ error: "Forbidden" });
   }
 
-  const { name, email, password } = req.body;
+  const { name, password } = req.body;
+  const email = req.body.email?.trim().toLowerCase();
   if (!name || !email || !password) {
     return res
       .status(400)
@@ -61,7 +62,8 @@ router.post("/auth/register", async (req, res) => {
 
 // ─── POST /superadmin/auth/login ────────────────────────────
 router.post("/auth/login", async (req, res) => {
-  const { email, password } = req.body;
+  const { password } = req.body;
+  const email = req.body.email?.trim().toLowerCase();
   if (!email || !password) {
     return res.status(400).json({ error: "email and password are required" });
   }

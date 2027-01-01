@@ -104,7 +104,8 @@ router.post("/community-signup", async (req, res) => {
     password: "[HIDDEN]",
   });
 
-  const { name, email, password, communityName, address } = req.body;
+  const { name, password, communityName, address } = req.body;
+  const email = req.body.email?.trim().toLowerCase();
 
   // Validate required fields
   if (!name || !email || !password || !communityName) {
@@ -480,6 +481,14 @@ router.post("/oauth-login", async (req, res) => {
   }
 });
 
+function safeOtpCompare(provided, expected) {
+  if (typeof provided !== "string" || typeof expected !== "string") return false;
+  const a = Buffer.from(provided.trim());
+  const b = Buffer.from(expected.trim());
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
 router.post("/send-otp", async (req, res) => {
   const email = req.body.email?.trim().toLowerCase();
   const { operation } = req.body;
@@ -487,40 +496,52 @@ router.post("/send-otp", async (req, res) => {
     return res.status(400).json({ success: false, message: "Email and operation are required" });
   }
 
-  const userOtp = crypto.randomInt(100000, 1000000).toString();
-  otps.set(email, { code: userOtp, expiresAt: Date.now() + OTP_EXPIRY_MS, attempts: 0 });
-  if (operation != "Sign-up") {
-    try {
+  // Basic per-email cooldown (30s) to mitigate OTP flooding
+  const existingRecord = otps.get(email);
+  if (existingRecord && existingRecord.sentAt && Date.now() - existingRecord.sentAt < 30_000) {
+    return res.status(429).json({
+      success: false,
+      message: "Please wait before requesting another code.",
+    });
+  }
+
+  // Periodic cleanup of expired entries
+  const now = Date.now();
+  if (otps.size > 500) {
+    for (const [k, v] of otps.entries()) {
+      if (now > v.expiresAt) otps.delete(k);
+    }
+  }
+
+  try {
+    if (operation !== "Sign-up") {
       const existingUser = await prisma.user.findUnique({
         where: { email },
+        select: { id: true },
       });
       if (!existingUser) {
-        return res.status(404).json({ success: false, message: "User not found" });
+        // Avoid user enumeration: return generic success without storing OTP or sending mail
+        return res.status(200).json({ success: true, message: "If an account exists, an OTP has been sent." });
       }
-      await transporter.sendMail({
-        from: process.env.EMAIL_ID,
-        to: email,
-        subject: "Your GateZen password reset code",
-        text: "Your OTP code is: " + userOtp,
-      });
-      return res.status(200).json({ success: true, message: "OTP sent successfully" });
-    } catch (error) {
-      console.error("Error sending OTP:", error);
-      return res.status(500).json({ success: false, message: "Error sending OTP" });
     }
-  } else {
-    try {
-      await transporter.sendMail({
-        from: process.env.EMAIL_ID,
-        to: email,
-        subject: "Your GateZen email verification code",
-        text: "Your OTP code is: " + userOtp,
-      });
-      return res.status(200).json({ success: true, message: "OTP sent successfully" });
-    } catch (error) {
-      console.error("Error sending OTP:", error);
-      return res.status(500).json({ success: false, message: "Error sending OTP" });
-    }
+
+    const userOtp = crypto.randomInt(100000, 1000000).toString();
+    otps.set(email, { code: userOtp, expiresAt: Date.now() + OTP_EXPIRY_MS, attempts: 0, sentAt: Date.now() });
+
+    await transporter.sendMail({
+      from: process.env.EMAIL_ID,
+      to: email,
+      subject:
+        operation === "Sign-up"
+          ? "Your GateZen email verification code"
+          : "Your GateZen password reset code",
+      text: "Your OTP code is: " + userOtp,
+    });
+    return res.status(200).json({ success: true, message: "OTP sent successfully" });
+  } catch (error) {
+    otps.delete(email);
+    console.error("Error sending OTP:", error);
+    return res.status(500).json({ success: false, message: "Error sending OTP" });
   }
 });
 
@@ -551,7 +572,7 @@ router.post("/check-otp", async (req, res) => {
     });
   }
 
-  if (record.code === otp) {
+  if (safeOtpCompare(String(otp), record.code)) {
     otps.delete(email);
     const resetToken = crypto.randomBytes(32).toString("hex");
     resetTokens.set(resetToken, {
@@ -689,7 +710,7 @@ router.post("/delete-account", async (req, res) => {
     });
   }
 
-  if (record.code !== otp) {
+  if (!safeOtpCompare(String(otp), record.code)) {
     return res.status(400).json({
       success: false,
       message: "Invalid OTP.",

@@ -20,6 +20,7 @@ export const superAdminAuthMiddleware = (req, res, next) => {
     try {
       const superAdmin = await prisma.superAdmin.findUnique({
         where: { id: decoded.superAdminId },
+        select: { id: true, name: true, email: true, createdAt: true },
       });
 
       if (!superAdmin) {

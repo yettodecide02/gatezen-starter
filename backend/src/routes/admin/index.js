@@ -601,12 +601,21 @@ router.post(
         });
       }
 
-      const updatedTicket = await prisma.ticket.update({
-        where: { id: ticketId },
-        data: { status },
-        include: {
-          user: { select: { name: true, email: true, pushToken: true } },
-        },
+      const updatedTicket = await prisma.$transaction(async (tx) => {
+        const updated = await tx.ticket.update({
+          where: { id: ticketId },
+          data: { status },
+          include: {
+            user: { select: { name: true, email: true, pushToken: true } },
+          },
+        });
+        await tx.ticketHistory.create({
+          data: {
+            ticketId,
+            status,
+          },
+        });
+        return updated;
       });
 
       // Push notification to the ticket owner
@@ -1302,7 +1311,6 @@ router.post("/member", async (req, res) => {
   try {
     const {
       name,
-      email,
       password,
       phone,
       role = "RESIDENT",
@@ -1316,6 +1324,7 @@ router.post("/member", async (req, res) => {
       leaseStartDate,
       leaseEndDate,
     } = req.body;
+    const email = req.body.email?.trim().toLowerCase();
 
     const communityId = req.user.communityId;
     const normalizedRole = String(role || "").toUpperCase();
@@ -1793,128 +1802,119 @@ router.post("/community", async (req, res) => {
       });
     }
 
-    let community = await prisma.community.findUnique({
-      where: { id: communityId },
-    });
+    const facilityData =
+      facilities && Array.isArray(facilities) && facilities.length > 0
+        ? facilities.map((facility) => {
+            const facilityTypeEnum = facility.facilityType.toUpperCase();
+            return {
+              facilityType: facilityTypeEnum,
+              enabled: facility.enabled || false,
+              quantity: facility.quantity || 1,
+              maxCapacity: facility.maxCapacity || 10,
+              isPaid: facility.isPaid || false,
+              price: facility.isPaid ? facility.price || 0 : 0,
+              priceType: facility.isPaid
+                ? facility.priceType?.toUpperCase() || "PER_HOUR"
+                : null,
+              operatingHours: facility.operatingHours || "09:00-21:00",
+              rules: facility.rules?.trim() || null,
+            };
+          })
+        : [];
 
-    if (community) {
-      // Update existing community
-      community = await prisma.community.update({
-        where: { id: community.id },
-        data: {
-          name: name.trim(),
-          description: description?.trim() || null,
-          address: address?.trim() || null,
-          ...(overstayLimits !== undefined && { overstayLimits }),
-        },
+    const community = await prisma.$transaction(async (tx) => {
+      let comm = await tx.community.findUnique({
+        where: { id: communityId },
       });
 
-      // Delete existing facility configurations and their associated facilities, preserving facilities with bookings
-      const existingConfigs = await prisma.facilityConfiguration.findMany({
-        where: { communityId: community.id },
-        select: { id: true },
-      });
-
-      const facilitiesWithBookings = await prisma.booking.findMany({
-        where: { communityId: community.id },
-        select: { facilityId: true },
-        distinct: ["facilityId"],
-      });
-      const protectedFacilityIds = facilitiesWithBookings.map((b) => b.facilityId);
-
-      // Delete only actual facilities that have NO existing bookings to avoid cascading booking loss
-      await prisma.facility.deleteMany({
-        where: {
-          configurationId: {
-            in: existingConfigs.map((config) => config.id),
+      if (comm) {
+        comm = await tx.community.update({
+          where: { id: comm.id },
+          data: {
+            name: name.trim(),
+            description: description?.trim() || null,
+            address: address?.trim() || null,
+            ...(overstayLimits !== undefined && { overstayLimits }),
           },
-          id: { notIn: protectedFacilityIds },
-        },
-      });
+        });
 
-      // Detach protected facilities from old configs before deleting configurations
-      await prisma.facility.updateMany({
-        where: { id: { in: protectedFacilityIds } },
-        data: { configurationId: null },
-      });
+        const existingConfigs = await tx.facilityConfiguration.findMany({
+          where: { communityId: comm.id },
+          select: { id: true },
+        });
 
-      // Then delete facility configurations
-      await prisma.facilityConfiguration.deleteMany({
-        where: { communityId: community.id },
-      });
-    } else {
-      // Create new community
-      community = await prisma.community.create({
-        data: {
-          name: name.trim(),
-          description: description?.trim() || null,
-          address: address?.trim() || null,
-        },
-      });
-    }
+        const facilitiesWithBookings = await tx.booking.findMany({
+          where: { communityId: comm.id },
+          select: { facilityId: true },
+          distinct: ["facilityId"],
+        });
+        const protectedFacilityIds = facilitiesWithBookings.map((b) => b.facilityId);
 
-    // Create facility configurations if provided
-    if (facilities && Array.isArray(facilities) && facilities.length > 0) {
-      const facilityData = facilities.map((facility) => {
-        // Convert string facility type to enum
-        const facilityTypeEnum = facility.facilityType.toUpperCase();
+        await tx.facility.deleteMany({
+          where: {
+            configurationId: {
+              in: existingConfigs.map((config) => config.id),
+            },
+            id: { notIn: protectedFacilityIds },
+          },
+        });
 
-        return {
-          facilityType: facilityTypeEnum,
-          enabled: facility.enabled || false,
-          quantity: facility.quantity || 1,
-          maxCapacity: facility.maxCapacity || 10,
-          isPaid: facility.isPaid || false,
-          price: facility.isPaid ? facility.price || 0 : 0,
-          priceType: facility.isPaid
-            ? facility.priceType?.toUpperCase() || "PER_HOUR"
-            : null,
-          operatingHours: facility.operatingHours || "09:00-21:00",
-          rules: facility.rules?.trim() || null,
-          communityId: community.id,
-        };
-      });
+        await tx.facility.updateMany({
+          where: { id: { in: protectedFacilityIds } },
+          data: { configurationId: null },
+        });
 
-      // Create facility configurations
-      const createdConfigs = await Promise.all(
-        facilityData.map(async (configData) => {
-          return await prisma.facilityConfiguration.create({
-            data: configData,
-          });
-        }),
-      );
+        await tx.facilityConfiguration.deleteMany({
+          where: { communityId: comm.id },
+        });
+      } else {
+        comm = await tx.community.create({
+          data: {
+            name: name.trim(),
+            description: description?.trim() || null,
+            address: address?.trim() || null,
+          },
+        });
+      }
 
-      // Create actual facility records for enabled facilities
-      for (const config of createdConfigs) {
-        if (config.enabled) {
-          const operatingHours = config.operatingHours || "09:00-21:00";
-          const [openTime, closeTime] = operatingHours.split("-");
+      if (facilityData.length > 0) {
+        const createdConfigs = await Promise.all(
+          facilityData.map((configData) =>
+            tx.facilityConfiguration.create({
+              data: { ...configData, communityId: comm.id },
+            }),
+          ),
+        );
 
-          const facilitiesToCreate = [];
-          for (let i = 1; i <= config.quantity; i++) {
-            facilitiesToCreate.push({
-              name: `${config.facilityType
-                .replace(/_/g, " ")
-                .toLowerCase()
-                .replace(/\b\w/g, (l) => l.toUpperCase())} ${i}`,
-              facilityType: config.facilityType,
-              open: openTime?.trim() || "09:00",
-              close: closeTime?.trim() || "21:00",
-              slotMins: 60,
-              capacity: config.maxCapacity || 10,
-              communityId: community.id,
-              configurationId: config.id,
-            });
-          }
-
-          if (facilitiesToCreate.length > 0) {
-            await prisma.facility.createMany({
-              data: facilitiesToCreate,
-            });
+        for (const config of createdConfigs) {
+          if (config.enabled) {
+            const operatingHours = config.operatingHours || "09:00-21:00";
+            const [openTime, closeTime] = operatingHours.split("-");
+            const facilitiesToCreate = [];
+            for (let i = 1; i <= config.quantity; i++) {
+              facilitiesToCreate.push({
+                name: `${config.facilityType
+                  .replace(/_/g, " ")
+                  .toLowerCase()
+                  .replace(/\b\w/g, (l) => l.toUpperCase())} ${i}`,
+                facilityType: config.facilityType,
+                open: openTime?.trim() || "09:00",
+                close: closeTime?.trim() || "21:00",
+                slotMins: 60,
+                capacity: config.maxCapacity || 10,
+                communityId: comm.id,
+                configurationId: config.id,
+              });
+            }
+            if (facilitiesToCreate.length > 0) {
+              await tx.facility.createMany({ data: facilitiesToCreate });
+            }
           }
         }
       }
-    }
+
+      return comm;
+    });
 
     // Fetch the updated community with facilities
     const updatedCommunity = await prisma.community.findUnique({
@@ -2536,9 +2536,9 @@ router.post("/gatekeeper-signup", async (req, res) => {
   const { name, email, password } = req.body;
   const communityId = req.user.communityId;
 
-  if (!name?.trim() || !email?.trim() || !password || password.length < 6) {
+  if (!name?.trim() || !email?.trim() || !password || password.length < 8) {
     return res.status(400).json({
-      error: "Name, email, and a password of at least 6 characters are required",
+      error: "Name, email, and a password of at least 8 characters are required",
     });
   }
 
@@ -2734,9 +2734,12 @@ router.get(
       if (!pdf) return res.status(404).send("PDF not found");
 
       res.setHeader("Content-Type", "application/pdf");
+      const safePdfName = String(pdf.name || "document")
+        .replace(/[^a-zA-Z0-9._ -]/g, "_")
+        .trim() || "document";
       res.setHeader(
         "Content-Disposition",
-        `inline; filename="${pdf.name}.pdf"`,
+        `inline; filename="${safePdfName}.pdf"`,
       );
 
       res.end(pdf.content); // IMPORTANT!!!
@@ -3387,7 +3390,7 @@ router.post(
           spotType,
           floor,
           block,
-          pricePerDay: parseFloat(pricePerDay),
+          pricePerDay: Number.isFinite(Number(pricePerDay)) && Number(pricePerDay) >= 0 ? Number(pricePerDay) : 0,
           isAvailable: isAvailable !== undefined ? Boolean(isAvailable) : true,
           communityId,
         },
@@ -3607,12 +3610,23 @@ router.patch(
         }
       }
 
-      const updatedTicket = await prisma.ticket.update({
-        where: { id: ticketId },
-        data: { ...(status && { status }) },
-        include: {
-          user: { select: { name: true, email: true, pushToken: true } },
-        },
+      const updatedTicket = await prisma.$transaction(async (tx) => {
+        const updated = await tx.ticket.update({
+          where: { id: ticketId },
+          data: { ...(status && { status }) },
+          include: {
+            user: { select: { name: true, email: true, pushToken: true } },
+          },
+        });
+        if (status) {
+          await tx.ticketHistory.create({
+            data: {
+              ticketId,
+              status,
+            },
+          });
+        }
+        return updated;
       });
 
       if (status && updatedTicket.user?.pushToken) {
@@ -3653,7 +3667,40 @@ router.patch(
       const updateData = {};
       if (status !== undefined) updateData.status = status;
       if (note !== undefined) updateData.note = note;
-      if (peopleCount !== undefined) updateData.peopleCount = peopleCount;
+      if (peopleCount !== undefined) {
+        const parsedCount = Number(peopleCount);
+        if (!Number.isInteger(parsedCount) || parsedCount < 1) {
+          return res.status(400).json({
+            error: "peopleCount must be a whole number (1 or more)",
+          });
+        }
+        const facility = await prisma.facility.findUnique({
+          where: { id: existing.facilityId },
+          select: { capacity: true },
+        });
+        if (facility?.capacity) {
+          const otherBookings = await prisma.booking.findMany({
+            where: {
+              facilityId: existing.facilityId,
+              status: "CONFIRMED",
+              startsAt: existing.startsAt,
+              endsAt: existing.endsAt,
+              id: { not: bookingId },
+            },
+            select: { peopleCount: true },
+          });
+          const otherPeople = otherBookings.reduce(
+            (sum, b) => sum + (b.peopleCount || 1),
+            0,
+          );
+          if (otherPeople + parsedCount > facility.capacity) {
+            return res.status(400).json({
+              error: `Exceeds slot capacity. Max allowed: ${facility.capacity - otherPeople}`,
+            });
+          }
+        }
+        updateData.peopleCount = parsedCount;
+      }
 
       const booking = await prisma.booking.update({
         where: { id: bookingId },
@@ -3839,7 +3886,7 @@ router.delete("/meetings/:meetingId", checkFeature("MEETING_ALIGNMENT"), async (
 // ── Overstay Routes ────────────────────────────────────────────
 router.get(
   "/overstay",
-  checkFeature("VISITOR_MANAGEMENT"),
+  checkFeature("OVERSTAY_ALERT"),
   async (req, res) => {
     try {
       const communityId = req.user.communityId;

@@ -182,10 +182,12 @@ router.post("/", checkFeature("VISITOR_MANAGEMENT"), async (req, res) => {
       );
     }
 
-    // Send notification email for GUEST type visitors when checked out
+    // Send notification email for GUEST type visitors when checked out (only if contact is an email)
     if (
       visitor.visitorType === "GUEST" &&
-      status?.toLowerCase() === "checked_out"
+      status?.toLowerCase() === "checked_out" &&
+      typeof visitor.contact === "string" &&
+      visitor.contact.includes("@")
     ) {
       try {
         await transporter.sendMail({
@@ -1168,6 +1170,7 @@ router.get("/directory", checkFeature("E_INTERCOM"), async (req, res) => {
       where: {
         role: "RESIDENT",
         status: "APPROVED",
+        residentStatus: { not: "INACTIVE" },
         communityId,
       },
       select: {
@@ -1196,6 +1199,20 @@ router.get("/directory", checkFeature("E_INTERCOM"), async (req, res) => {
   } catch (error) {
     console.error("Error fetching gatekeeper directory:", error);
     res.status(500).json({ error: "Failed to fetch directory" });
+  }
+});
+
+// GET /gatekeeper/overstay-limits
+router.get("/overstay-limits", async (req, res) => {
+  try {
+    const community = await prisma.community.findUnique({
+      where: { id: req.user.communityId },
+      select: { overstayLimits: true },
+    });
+    res.json({ overstayLimits: community?.overstayLimits || {} });
+  } catch (error) {
+    console.error("Error fetching gatekeeper overstay limits:", error);
+    res.status(500).json({ error: "Internal Server Error" });
   }
 });
 

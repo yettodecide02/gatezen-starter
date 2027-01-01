@@ -265,11 +265,15 @@ router.post(
   async (req, res) => {
     try {
       const { id } = req.params;
-      const { name, text } = req.body;
+      const text = typeof req.body.text === "string" ? req.body.text.trim() : "";
       const userId = req.user.id;
 
+      if (!text) {
+        return res.status(400).json({ error: "Comment text is required" });
+      }
+
       const ticket = await prisma.ticket.findFirst({
-        where: { id, communityId: req.user.communityId },
+        where: { id, communityId: req.user.communityId, userId },
         select: { id: true },
       });
       if (!ticket) {
@@ -293,7 +297,7 @@ router.post(
         id: comment.id,
         text: comment.text,
         userId: comment.userId,
-        name: name || comment.user?.name,
+        name: comment.user?.name,
         at: comment.createdAt,
       });
     } catch (err) {
@@ -405,11 +409,40 @@ router.post(
           : "GUEST";
 
       if (actualVisitorType === "GUEST") {
-        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-        if (!emailRegex.test(contact)) {
+        const cleanEmail = String(contact || "").trim().toLowerCase();
+        const emailRegex =
+          /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*\.[a-zA-Z]{2,}$/;
+        const typoDomains = {
+          "gmai.com": "gmail.com",
+          "gmal.com": "gmail.com",
+          "gmial.com": "gmail.com",
+          "gamil.com": "gmail.com",
+          "gnail.com": "gmail.com",
+          "gmail.co": "gmail.com",
+          "gmail.con": "gmail.com",
+          "gmail.cm": "gmail.com",
+          "yaho.com": "yahoo.com",
+          "yahooo.com": "yahoo.com",
+          "hotmial.com": "hotmail.com",
+          "hotmai.com": "hotmail.com",
+          "outlok.com": "outlook.com",
+          "outloo.com": "outlook.com",
+          "iclod.com": "icloud.com",
+        };
+        if (
+          !cleanEmail ||
+          cleanEmail.includes("..") ||
+          !emailRegex.test(cleanEmail)
+        ) {
           return res.status(400).json({
             error:
               "Valid email is required in contact field for GUEST visitor type",
+          });
+        }
+        const emailDomain = cleanEmail.slice(cleanEmail.lastIndexOf("@") + 1);
+        if (typoDomains[emailDomain]) {
+          return res.status(400).json({
+            error: `Invalid email domain "${emailDomain}". Did you mean "${typoDomains[emailDomain]}"?`,
           });
         }
       }
@@ -600,6 +633,30 @@ router.get("/facilities", checkFeature("AMENITY_BOOKING"), async (req, res) => {
   }
 });
 
+function getISTDayBounds(dateInput) {
+  let ymd;
+  if (typeof dateInput === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateInput)) {
+    ymd = dateInput;
+  } else {
+    const d = new Date(dateInput);
+    if (isNaN(d.getTime())) return null;
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Kolkata",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(d);
+    const y = parts.find((p) => p.type === "year")?.value;
+    const m = parts.find((p) => p.type === "month")?.value;
+    const day = parts.find((p) => p.type === "day")?.value;
+    ymd = `${y}-${m}-${day}`;
+  }
+  const dayStart = new Date(`${ymd}T00:00:00.000+05:30`);
+  if (isNaN(dayStart.getTime())) return null;
+  const dayEnd = new Date(dayStart.getTime() + 24 * 3600e3);
+  return { dayStart, dayEnd };
+}
+
 function toHM(date) {
   // returns "HH:mm" in IST (Asia/Kolkata) — consistent regardless of server timezone
   const d = new Date(date);
@@ -661,14 +718,13 @@ router.get("/bookings", checkFeature("AMENITY_BOOKING"), async (req, res) => {
         .json({ error: "facilityId and date are required" });
     }
 
-    const dayStart = new Date(`${date}T00:00:00.000Z`);
-    const dayEnd = new Date(dayStart.getTime() + 24 * 3600e3);
-
-    if (isNaN(dayStart.getTime())) {
+    const bounds = getISTDayBounds(date);
+    if (!bounds) {
       return res
         .status(400)
         .json({ error: "Invalid date format. Use YYYY-MM-DD" });
     }
+    const { dayStart, dayEnd } = bounds;
 
     // Determine if this is a configuration ID or actual facility ID
     let actualFacilityIds = [];
@@ -710,6 +766,14 @@ router.get("/bookings", checkFeature("AMENITY_BOOKING"), async (req, res) => {
         startsAt: true,
         endsAt: true,
         status: true,
+        peopleCount: true,
+        note: true,
+        facility: {
+          select: {
+            name: true,
+            facilityType: true,
+          },
+        },
       },
       orderBy: { startsAt: "asc" },
     });
@@ -739,14 +803,13 @@ router.get(
         return res.status(400).json({ error: "date is required" });
       }
 
-      const dayStart = new Date(`${date}T00:00:00.000Z`);
-      const dayEnd = new Date(dayStart.getTime() + 24 * 3600e3);
-
-      if (isNaN(dayStart.getTime())) {
+      const bounds = getISTDayBounds(date);
+      if (!bounds) {
         return res
           .status(400)
           .json({ error: "Invalid date format. Use YYYY-MM-DD" });
       }
+      const { dayStart, dayEnd } = bounds;
 
       const bookings = await prisma.booking.findMany({
         where: {
@@ -776,6 +839,19 @@ router.post("/bookings", checkFeature("AMENITY_BOOKING"), async (req, res) => {
       return res
         .status(400)
         .json({ error: "facilityId, startsAt, endsAt are required" });
+    }
+
+    const parsedPeopleCount = Number(peopleCount);
+    if (
+      peopleCount === undefined ||
+      peopleCount === null ||
+      peopleCount === "" ||
+      !Number.isInteger(parsedPeopleCount) ||
+      parsedPeopleCount < 1
+    ) {
+      return res
+        .status(400)
+        .json({ error: "peopleCount is required and must be a whole number (1 or more)" });
     }
 
     // First, try to find if this is a FacilityConfiguration ID
@@ -887,11 +963,10 @@ router.post("/bookings", checkFeature("AMENITY_BOOKING"), async (req, res) => {
       });
     }
 
-    // 3-hour daily usage limit per user (across all facilities)
-    const dayStart = new Date(start);
-    dayStart.setHours(0, 0, 0, 0);
-    const dayEnd = new Date(dayStart);
-    dayEnd.setDate(dayEnd.getDate() + 1);
+    // 3-hour daily usage limit per user (across all facilities, IST day boundaries)
+    const istBounds = getISTDayBounds(start);
+    const dayStart = istBounds ? istBounds.dayStart : new Date(start);
+    const dayEnd = istBounds ? istBounds.dayEnd : new Date(start.getTime() + 24 * 3600e3);
 
     const userBookings = await prisma.booking.findMany({
       where: {
@@ -950,7 +1025,7 @@ router.post("/bookings", checkFeature("AMENITY_BOOKING"), async (req, res) => {
 
       const totalPeople =
         overlapping.reduce((sum, b) => sum + (b.peopleCount || 1), 0) +
-        (peopleCount || 1);
+        parsedPeopleCount;
       if (totalPeople > actualFacility.capacity) {
         errorResponse = {
           status: 400,
@@ -989,7 +1064,7 @@ router.post("/bookings", checkFeature("AMENITY_BOOKING"), async (req, res) => {
           endsAt: end,
           note,
           status: "CONFIRMED",
-          peopleCount: peopleCount || 1,
+          peopleCount: parsedPeopleCount,
           communityId,
         },
         include: {
@@ -1772,6 +1847,12 @@ router.post(
 
       res.status(201).json({ success: true, data: response });
     } catch (error) {
+      if (error?.code === "P2002") {
+        return res.status(409).json({
+          success: false,
+          message: "You have already responded to this survey",
+        });
+      }
       console.error("Error submitting survey response:", error);
       res
         .status(500)
@@ -1954,6 +2035,12 @@ router.post(
 
       res.status(201).json({ success: true, data: vote });
     } catch (error) {
+      if (error?.code === "P2002") {
+        return res.status(409).json({
+          success: false,
+          message: "You have already voted in this poll",
+        });
+      }
       console.error("Error casting vote:", error);
       res.status(500).json({ success: false, message: "Failed to cast vote" });
     }
@@ -1994,17 +2081,20 @@ router.post(
     const plate = plateNumber.trim().toUpperCase();
 
     try {
-      // Prevent duplicate APPROVED plates within the same community
+      // Prevent duplicate active or pending plates within the same community
       const existing = await prisma.vehicle.findFirst({
         where: {
           plateNumber: plate,
           communityId: req.user.communityId,
-          status: "APPROVED",
+          status: { in: ["PENDING", "APPROVED"] },
         },
       });
       if (existing) {
         return res.status(409).json({
-          error: "A vehicle with this plate number is already registered",
+          error:
+            existing.status === "PENDING"
+              ? "A registration request for this plate number is already pending"
+              : "A vehicle with this plate number is already registered",
         });
       }
 
@@ -2172,6 +2262,15 @@ router.get("/home-planner", checkFeature("HOME_PLANNER"), async (req, res) => {
   }
 });
 
+const VALID_TASK_TYPES = [
+  "MAINTENANCE",
+  "CONTRACTOR",
+  "SERVICE",
+  "CLEANING",
+  "OTHER",
+];
+const VALID_TASK_STATUSES = ["PENDING", "IN_PROGRESS", "DONE", "CANCELLED"];
+
 // ─── POST /home-planner ──────────────────────────────────────
 router.post("/home-planner", checkFeature("HOME_PLANNER"), async (req, res) => {
   try {
@@ -2179,8 +2278,26 @@ router.post("/home-planner", checkFeature("HOME_PLANNER"), async (req, res) => {
     const communityId = req.user.communityId;
     const resolvedUserId = req.user.id;
 
-    if (!title) {
+    if (!title?.trim()) {
       return res.status(400).json({ error: "title is required" });
+    }
+
+    const normalizedType =
+      taskType !== undefined && taskType !== null && String(taskType).trim() !== ""
+        ? String(taskType).trim().toUpperCase()
+        : "OTHER";
+    if (!VALID_TASK_TYPES.includes(normalizedType)) {
+      return res.status(400).json({
+        error: `Invalid taskType. Must be one of: ${VALID_TASK_TYPES.join(", ")}`,
+      });
+    }
+
+    let parsedDate = null;
+    if (scheduledDate) {
+      parsedDate = new Date(scheduledDate);
+      if (isNaN(parsedDate.getTime())) {
+        return res.status(400).json({ error: "Invalid scheduledDate" });
+      }
     }
 
     const task = await prisma.homePlannerTask.create({
@@ -2189,8 +2306,8 @@ router.post("/home-planner", checkFeature("HOME_PLANNER"), async (req, res) => {
         userId: resolvedUserId,
         title: title.trim(),
         description: description?.trim() || null,
-        type: taskType || "OTHER",
-        scheduledDate: scheduledDate ? new Date(scheduledDate) : null,
+        type: normalizedType,
+        scheduledDate: parsedDate,
       },
     });
 
@@ -2227,10 +2344,35 @@ router.patch(
       if (title !== undefined) data.title = title.trim();
       if (description !== undefined)
         data.description = description?.trim() || null;
-      if (taskType !== undefined) data.type = taskType;
-      if (scheduledDate !== undefined)
-        data.scheduledDate = scheduledDate ? new Date(scheduledDate) : null;
-      if (status !== undefined) data.status = status;
+      if (taskType !== undefined) {
+        const normalizedType = String(taskType).trim().toUpperCase();
+        if (!VALID_TASK_TYPES.includes(normalizedType)) {
+          return res.status(400).json({
+            error: `Invalid taskType. Must be one of: ${VALID_TASK_TYPES.join(", ")}`,
+          });
+        }
+        data.type = normalizedType;
+      }
+      if (scheduledDate !== undefined) {
+        if (scheduledDate) {
+          const parsedDate = new Date(scheduledDate);
+          if (isNaN(parsedDate.getTime())) {
+            return res.status(400).json({ error: "Invalid scheduledDate" });
+          }
+          data.scheduledDate = parsedDate;
+        } else {
+          data.scheduledDate = null;
+        }
+      }
+      if (status !== undefined) {
+        const normalizedStatus = String(status).trim().toUpperCase();
+        if (!VALID_TASK_STATUSES.includes(normalizedStatus)) {
+          return res.status(400).json({
+            error: `Invalid status. Must be one of: ${VALID_TASK_STATUSES.join(", ")}`,
+          });
+        }
+        data.status = normalizedStatus;
+      }
 
       const task = await prisma.homePlannerTask.update({ where: { id }, data });
       res.json({ success: true, data: { ...task, taskType: task.type } });
@@ -2350,45 +2492,53 @@ router.post(
         });
       }
 
-      let spotUnavailable = false;
-      const booking = await prisma.$transaction(async (tx) => {
-        const spot = await tx.parkingSpot.findFirst({
-          where: { id: spotId, communityId, isAvailable: true },
+      const parsedFrom = new Date(fromDate);
+      const parsedTo = new Date(toDate);
+      if (
+        Number.isNaN(parsedFrom.getTime()) ||
+        Number.isNaN(parsedTo.getTime()) ||
+        parsedTo <= parsedFrom
+      ) {
+        return res.status(400).json({
+          error: "Invalid date range: toDate must be after fromDate",
         });
-        if (!spot) {
-          spotUnavailable = true;
-          throw new Error("Parking spot not found or unavailable");
+      }
+      const startOfToday = new Date();
+      startOfToday.setHours(0, 0, 0, 0);
+      if (parsedFrom < startOfToday) {
+        return res.status(400).json({
+          error: "fromDate cannot be in the past",
+        });
+      }
+
+      const booking = await prisma.$transaction(async (tx) => {
+        // Atomic conditional claim prevents concurrent double-booking (TOCTOU)
+        const claimed = await tx.parkingSpot.updateMany({
+          where: { id: spotId, communityId, isAvailable: true },
+          data: { isAvailable: false },
+        });
+        if (claimed.count !== 1) {
+          return null;
         }
 
-        const createdBooking = await tx.parkingBooking.create({
+        return tx.parkingBooking.create({
           data: {
             spotId,
             userId,
             communityId,
-            fromDate: new Date(fromDate),
-            toDate: new Date(toDate),
+            fromDate: parsedFrom,
+            toDate: parsedTo,
             status: "ACTIVE",
           },
           include: {
             spot: { select: { spotNumber: true, spotType: true } },
           },
         });
-
-        // Mark spot unavailable
-        await tx.parkingSpot.update({
-          where: { id: spotId },
-          data: { isAvailable: false },
-        });
-
-        return createdBooking;
-      }).catch((txErr) => {
-        if (spotUnavailable) return null;
-        throw txErr;
       });
 
-      if (spotUnavailable || !booking) {
+      if (!booking) {
         return res
-          .status(404)
+          .status(409)
           .json({ error: "Parking spot not found or unavailable" });
       }
 
@@ -2407,24 +2557,39 @@ router.patch(
   async (req, res) => {
     try {
       const { id } = req.params;
-      const booking = await prisma.parkingBooking.findUnique({ where: { id } });
-      if (!booking)
-        return res.status(404).json({ error: "Parking booking not found" });
-      if (booking.userId !== req.user.id)
-        return res.status(403).json({ error: "Forbidden" });
+      const communityId = req.user.communityId;
 
-      const updated = await prisma.parkingBooking.update({
-        where: { id },
-        data: { status: "CANCELLED" },
+      const result = await prisma.$transaction(async (tx) => {
+        const booking = await tx.parkingBooking.findFirst({
+          where: { id, communityId },
+        });
+        if (!booking) return { status: 404, error: "Parking booking not found" };
+        if (booking.userId !== req.user.id)
+          return { status: 403, error: "Forbidden" };
+
+        const updatedCount = await tx.parkingBooking.updateMany({
+          where: { id, communityId, userId: req.user.id, status: "ACTIVE" },
+          data: { status: "CANCELLED" },
+        });
+        if (updatedCount.count !== 1) {
+          return { status: 409, error: "Booking is already cancelled" };
+        }
+
+        const updated = await tx.parkingBooking.findUnique({ where: { id } });
+
+        await tx.parkingSpot.update({
+          where: { id: booking.spotId },
+          data: { isAvailable: true },
+        });
+
+        return { status: 200, booking: updated };
       });
 
-      // Mark spot available again
-      await prisma.parkingSpot.update({
-        where: { id: booking.spotId },
-        data: { isAvailable: true },
-      });
+      if (result.error) {
+        return res.status(result.status).json({ error: result.error });
+      }
 
-      res.json({ booking: updated });
+      res.json({ booking: result.booking });
     } catch (error) {
       console.error("Error cancelling parking booking:", error);
       res.status(500).json({ error: "Internal Server Error" });
@@ -2452,7 +2617,7 @@ router.get(
 
 router.get(
   "/overstay",
-  checkFeature("VISITOR_MANAGEMENT"),
+  checkFeature("OVERSTAY_ALERT"),
   async (req, res) => {
     try {
       const communityId = req.user.communityId;

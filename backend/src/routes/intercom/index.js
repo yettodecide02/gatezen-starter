@@ -162,7 +162,7 @@ router.post("/notify-cancel", async (req, res) => {
     // Mark initiated call as MISSED when caller cancels before answer
     prisma.callLog
       .updateMany({
-        where: { callId, status: "INITIATED" },
+        where: { callId, callerId, status: "INITIATED" },
         data: { status: "MISSED", endedAt: new Date() },
       })
       .catch((err) => console.warn("Failed to mark cancelled call missed:", err));
@@ -287,6 +287,15 @@ router.post("/history", async (req, res) => {
         .json({ error: "callerId and receiverId are required for new call log" });
     }
     if (callerId !== req.user.id && receiverId !== req.user.id) {
+      return res.status(403).json({ error: "Forbidden" });
+    }
+
+    const otherUserId = callerId === req.user.id ? receiverId : callerId;
+    const otherUser = await prisma.user.findUnique({
+      where: { id: otherUserId },
+      select: { communityId: true },
+    });
+    if (!otherUser || otherUser.communityId !== req.user.communityId) {
       return res.status(403).json({ error: "Forbidden" });
     }
 

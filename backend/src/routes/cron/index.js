@@ -37,8 +37,7 @@ router.get("/booking-reminder", async (req, res) => {
   const bearerSecret = authHeader?.startsWith("Bearer ")
     ? authHeader.slice(7)
     : null;
-  const secret =
-    bearerSecret || req.headers["x-cron-secret"] || req.query.secret;
+  const secret = bearerSecret || req.headers["x-cron-secret"];
   if (!safeCronSecretCompare(secret, process.env.CRON_SECRET)) {
     return res.status(401).json({ error: "Unauthorized" });
   }
@@ -98,8 +97,7 @@ router.post("/check-receipts", async (req, res) => {
   const bearerSecret = authHeader?.startsWith("Bearer ")
     ? authHeader.slice(7)
     : null;
-  const secret =
-    bearerSecret || req.headers["x-cron-secret"] || req.query.secret;
+  const secret = bearerSecret || req.headers["x-cron-secret"];
   if (!safeCronSecretCompare(secret, process.env.CRON_SECRET)) {
     return res.status(401).json({ error: "Unauthorized" });
   }
